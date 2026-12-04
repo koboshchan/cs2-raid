@@ -13,5 +13,6 @@
       <HintPath>$(CSS_API_DIR)\CounterStrikeSharp.API.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <EmbeddedResource Include="bridge_states.json" />
   </ItemGroup>
 </Project>

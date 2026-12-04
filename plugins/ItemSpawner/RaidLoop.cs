@@ -182,6 +182,7 @@ public sealed partial class ItemSpawner
         Capabilities.RegisterPluginCapability(CapExtractState, () => QueryExtractHudState);
         Capabilities.RegisterPluginCapability(CapExtractBounds, () => () => ExtractBoundsFlat);
         Capabilities.RegisterPluginCapability(CapIsTeammate, () => AreDuoTeammates);
+        InitializeBridgeState();
 
         RegisterListener<Listeners.OnEntityTakeDamagePre>(OnRaidTakeDamagePre);
         Log("RAID_FF_HOOK Listeners.OnEntityTakeDamagePre registered cleanly (Duo friendly fire blocked)");
@@ -213,6 +214,7 @@ public sealed partial class ItemSpawner
 
     private void ShutdownRaidLoop()
     {
+        DestroyBridgeEntities();
         DestroyActiveLevers();
         CloseAllLobbyUis(destroyHud: true);
         CloseAllExtractHuds(destroyHud: true);
@@ -221,6 +223,8 @@ public sealed partial class ItemSpawner
 
     private void OnRaidMapStart()
     {
+        DestroyBridgeEntities();
+        bridgeStateInitialized = false;
         DestroyActiveLevers();
         CloseAllLobbyUis(destroyHud: true);
         CloseAllExtractHuds(destroyHud: true);
@@ -266,11 +270,14 @@ public sealed partial class ItemSpawner
             {
                 Log("EXTRACT_HUD_PRESPAWN ERR " + ex.Message);
             }
+            RollAndSpawnBridgeState("map_start");
         });
     }
 
     private void OnRaidMapEnd()
     {
+        DestroyBridgeEntities();
+        bridgeStateInitialized = false;
         DestroyActiveLevers();
         CloseAllLobbyUis(destroyHud: true);
         CloseAllExtractHuds(destroyHud: true);
@@ -514,6 +521,7 @@ public sealed partial class ItemSpawner
                 try { EnsureArmoryHud(out _); } catch { }
                 try { EnsureLobbyHud(out _); } catch { }
                 try { EnsureExtractHud(out _); } catch { }
+                RollAndSpawnBridgeState("round_reset");
 
                 foreach (CCSPlayerController p in GetHumanPlayers())
                 {
@@ -538,6 +546,7 @@ public sealed partial class ItemSpawner
 
                 ApplySpaceportRaidCvars();
                 DisableIndoorWaterTriggers();
+                EnsureBridgeSpawned("round_recover");
                 EnsureExtractionLeversAlive();
                 try { EnsureExtractHud(out _); } catch { }
 
@@ -1259,6 +1268,8 @@ public sealed partial class ItemSpawner
 
         Server.PrintToChatAll("\x04==========================================");
         Server.PrintToChatAll("\x04[SPACEPORT RAID LIVE]\x01 30:00 on the clock!");
+        if (IsDynamicBridgeMap())
+            Server.PrintToChatAll(GetBridgeStatusChatLine());
         Server.PrintToChatAll("\x10• Objective:\x01 Loot Spaceport, pull any \x042 of 4 Extraction Levers [E]\x01 (Blue Room, Centrifuge, Black Chamber, Buoyancy Lab) -> Extract at Central Square Helipad!");
         Server.PrintToChatAll("\x10• Controls:\x01 \x04[B]\x01 Bag (6x9 + 2x2 Safe Box) | \x04[X]\x01 MediShot | \x04[Middle Mouse]\x01 Operator Ability | \x04[E]\x01 Pick up / Pull Lever");
         Server.PrintToChatAll("\x04==========================================");
@@ -1377,6 +1388,7 @@ public sealed partial class ItemSpawner
             try { EnsureArmoryHud(out _); } catch { }
             try { EnsureLobbyHud(out _); } catch { }
             try { EnsureExtractHud(out _); } catch { }
+            RollAndSpawnBridgeState("reset_fallback");
             foreach (CCSPlayerController p in GetHumanPlayers())
             {
                 MoveToSpectatorSafe(p);
@@ -1528,7 +1540,7 @@ public sealed partial class ItemSpawner
             extractionEndsAt = Server.CurrentTime + ExtractionCountdownSec;
             UpdateExtractHudForAllPlayers(ExtractionCountdownSec);
             Server.PrintToChatAll($"\x04🚨 [EXTRACTION OPEN — 5:00]\x01 \x04{actorName}\x01 pulled \x10{lever.Spot.Name}\x01 (2/2)!");
-            Server.PrintToChatAll("\x04[EXTRACTION]\x01 Head to \x10Central Square Helipad\x01! Stay inside the green extraction zone when the countdown hits 0:00 to extract!");
+            Server.PrintToChatAll("\x04[EXTRACTION]\x01 Head to \u0010Central Square Helipad\x01! Stay inside the green extraction zone when the countdown hits 0:00 to extract!");
         }
         else
         {
@@ -1679,7 +1691,7 @@ public sealed partial class ItemSpawner
 
         void QueueBatch(List<LootPointDef> spots, int count, Func<ItemSelection> pickItem)
         {
-            foreach (LootPointDef pt in spots.OrderBy(_ => rng.Next()).Take(count))
+            foreach (LootPointDef pt in spots.Where(s => !IsPointInsideBrokenBridgeGap(s.X, s.Y, s.Z)).OrderBy(_ => rng.Next()).Take(count))
             {
                 if (pending.Count >= 40) return;
                 ItemSelection spec = pickItem();
