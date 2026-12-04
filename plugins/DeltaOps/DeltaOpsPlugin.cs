@@ -100,9 +100,10 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
     private const string OperatorRootId = "OpSelRoot";
     private CCSCustomHudLayout? _opHud;
     private readonly Dictionary<int, int> _opUiSelected = new(); // slot -> 1..4
+    private readonly HashSet<int> _opLockedSlots = new();
 
     public override string ModuleName => "Delta Ops";
-    public override string ModuleVersion => "2.2.0-spaceport-raidloop";
+    public override string ModuleVersion => "2.2.2-spaceport-raidloop";
 
     private static readonly PluginCapability<Action<int, int>> CapOpenOpUi = new("deltaops:open_ui");
     private static readonly PluginCapability<Action<int>> CapCloseOpUi = new("deltaops:close_ui");
@@ -179,12 +180,17 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         RegisterListener<Listeners.OnClientDisconnect>(OnClientDisconnect);
         RegisterListener<Listeners.OnTick>(OnTick);
         RegisterListener<Listeners.OnCustomHudClicked>(OnOperatorHudClicked);
+        RegisterListener<Listeners.OnEntityTakeDamagePre>(OnDeltaOpsTakeDamagePre);
 
         AddCommandListener("cancelselect", (player, _) =>
         {
             if (player != null && player.IsValid && _opUiSelected.ContainsKey(player.Slot))
             {
-                CloseOperatorUi(player);
+                if (_opLockedSlots.Contains(player.Slot))
+                {
+                    return HookResult.Continue;
+                }
+                CloseOperatorUi(player, force: true);
                 return HookResult.Handled;
             }
             return HookResult.Continue;
@@ -200,9 +206,9 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         Capabilities.RegisterPluginCapability(CapOpenOpUi, () => (slot, seconds) =>
         {
             var p = Utilities.GetPlayerFromSlot(slot);
-            if (p != null && IsHumanController(p)) OpenOperatorUi(p, seconds);
+            if (p != null && IsHumanController(p)) OpenOperatorUi(p, seconds, locked: true);
         });
-        Capabilities.RegisterPluginCapability(CapCloseOpUi, () => slot => CloseOperatorUiForSlot(slot));
+        Capabilities.RegisterPluginCapability(CapCloseOpUi, () => slot => CloseOperatorUiForSlot(slot, force: true));
         Capabilities.RegisterPluginCapability(CapSetOpCountdown, () => (slot, seconds) =>
         {
             if (_opHud == null || !_opHud.IsValid || !_opUiSelected.ContainsKey(slot)) return;
@@ -218,7 +224,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         {
             var p = Utilities.GetPlayerFromSlot(slot);
             if (p == null || !IsHumanController(p)) return;
-            CloseOperatorUi(p);
+            CloseOperatorUi(p, force: true);
             var st = GetOrCreateState(GetPlayerKey(p));
             if (!st.Operator.HasValue)
             {
@@ -265,9 +271,9 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         Capabilities.RegisterPluginCapability(CapOpenOpUi, () => (slot, seconds) =>
         {
             var p = Utilities.GetPlayerFromSlot(slot);
-            if (p != null && IsHumanController(p)) OpenOperatorUi(p, seconds);
+            if (p != null && IsHumanController(p)) OpenOperatorUi(p, seconds, locked: true);
         });
-        Capabilities.RegisterPluginCapability(CapCloseOpUi, () => slot => CloseOperatorUiForSlot(slot));
+        Capabilities.RegisterPluginCapability(CapCloseOpUi, () => slot => CloseOperatorUiForSlot(slot, force: true));
         Capabilities.RegisterPluginCapability(CapSetOpCountdown, () => (slot, seconds) =>
         {
             if (_opHud == null || !_opHud.IsValid || !_opUiSelected.ContainsKey(slot)) return;
@@ -283,7 +289,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         {
             var p = Utilities.GetPlayerFromSlot(slot);
             if (p == null || !IsHumanController(p)) return;
-            CloseOperatorUi(p);
+            CloseOperatorUi(p, force: true);
             var st = GetOrCreateState(GetPlayerKey(p));
             if (!st.Operator.HasValue)
             {
@@ -318,7 +324,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
 
     private void OnClientDisconnect(int slot)
     {
-        CloseOperatorUiForSlot(slot);
+        CloseOperatorUiForSlot(slot, force: true);
         var player = Utilities.GetPlayerFromSlot(slot);
         if (player == null || !IsHumanController(player)) return;
         ClearOutline(GetPlayerKey(player));
@@ -349,9 +355,9 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         Capabilities.RegisterPluginCapability(CapOpenOpUi, () => (slot, seconds) =>
         {
             var p = Utilities.GetPlayerFromSlot(slot);
-            if (p != null && IsHumanController(p)) OpenOperatorUi(p, seconds);
+            if (p != null && IsHumanController(p)) OpenOperatorUi(p, seconds, locked: true);
         });
-        Capabilities.RegisterPluginCapability(CapCloseOpUi, () => slot => CloseOperatorUiForSlot(slot));
+        Capabilities.RegisterPluginCapability(CapCloseOpUi, () => slot => CloseOperatorUiForSlot(slot, force: true));
         Capabilities.RegisterPluginCapability(CapSetOpCountdown, () => (slot, seconds) =>
         {
             if (_opHud == null || !_opHud.IsValid || !_opUiSelected.ContainsKey(slot)) return;
@@ -367,7 +373,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         {
             var p = Utilities.GetPlayerFromSlot(slot);
             if (p == null || !IsHumanController(p)) return;
-            CloseOperatorUi(p);
+            CloseOperatorUi(p, force: true);
             var st = GetOrCreateState(GetPlayerKey(p));
             if (!st.Operator.HasValue)
             {
@@ -461,6 +467,49 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         return HookResult.Continue;
     }
 
+    private HookResult OnDeltaOpsTakeDamagePre(CEntityInstance victimEnt, CTakeDamageInfo dmgInfo)
+    {
+        try
+        {
+            if (!victimEnt.IsValid || !string.Equals(victimEnt.DesignerName, "player", StringComparison.Ordinal))
+                return HookResult.Continue;
+
+            // Vyron passive: ONLY reduce true fall damage (DMG_FALL) — NEVER water trigger_hurt, self-grenades, or lethal map triggers!
+            if ((dmgInfo.BitsDamageType & DamageTypes_t.DMG_FALL) == 0)
+                return HookResult.Continue;
+
+            if (dmgInfo.Damage >= 9000f)
+                return HookResult.Continue;
+
+            var inflictor = dmgInfo.Inflictor.Value;
+            if (inflictor != null && inflictor.IsValid &&
+                string.Equals(inflictor.DesignerName, "trigger_hurt", StringComparison.OrdinalIgnoreCase))
+            {
+                return HookResult.Continue;
+            }
+
+            var atkEnt = dmgInfo.Attacker.Value;
+            if (atkEnt != null && atkEnt.IsValid &&
+                string.Equals(atkEnt.DesignerName, "trigger_hurt", StringComparison.OrdinalIgnoreCase))
+            {
+                return HookResult.Continue;
+            }
+
+            var pawn = victimEnt.As<CCSPlayerPawn>();
+            var victim = pawn?.OriginalController.Value;
+            if (victim == null || !IsHumanController(victim))
+                return HookResult.Continue;
+
+            var vState = GetExistingState(victim);
+            if (vState?.Operator == OperatorId.Vyron)
+            {
+                dmgInfo.Damage *= Config.VyronFallDamageMultiplier;
+            }
+        }
+        catch { }
+        return HookResult.Continue;
+    }
+
     private HookResult OnPlayerHurt(EventPlayerHurt @event, GameEventInfo info)
     {
         var attacker = @event.Attacker;
@@ -468,24 +517,6 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
 
         if (victim == null || !IsCombatController(victim) || @event.DmgHealth <= 0)
         {
-            return HookResult.Continue;
-        }
-
-        // Vyron passive: takes only 20% fall damage (refund 80% of world/fall damage!)
-        var isFallDamage = attacker == null || !attacker.IsValid || attacker.Handle == victim.Handle ||
-                           string.Equals(@event.Weapon, "worldspawn", StringComparison.OrdinalIgnoreCase) ||
-                           string.Equals(@event.Weapon, "world", StringComparison.OrdinalIgnoreCase);
-        if (isFallDamage && IsHumanController(victim))
-        {
-            var vState = GetExistingState(victim);
-            if (vState?.Operator == OperatorId.Vyron && victim.PawnIsAlive)
-            {
-                var refund = (int)Math.Round(@event.DmgHealth * (1.0f - Config.VyronFallDamageMultiplier));
-                if (refund > 0)
-                {
-                    HealPlayer(victim, refund);
-                }
-            }
             return HookResult.Continue;
         }
 
@@ -761,9 +792,18 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         if (command.ArgCount < 2)
         {
             if (_opUiSelected.ContainsKey(player.Slot))
-                CloseOperatorUi(player);
+            {
+                if (_opLockedSlots.Contains(player.Slot))
+                {
+                    OpenOperatorUi(player, 25, locked: true);
+                    return;
+                }
+                CloseOperatorUi(player, force: true);
+            }
             else
+            {
                 OpenOperatorUi(player);
+            }
             return;
         }
 
@@ -774,8 +814,14 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
             return;
         }
 
-        CloseOperatorUi(player);
+        if (!_opLockedSlots.Contains(player.Slot))
+            CloseOperatorUi(player, force: true);
         SelectOperator(player, def);
+        if (_opLockedSlots.Contains(player.Slot) && _opHud != null && _opHud.IsValid)
+        {
+            _opUiSelected[player.Slot] = (int)def.Id;
+            RenderOperatorUi(_opHud, player, (int)def.Id, confirmedLocked: true);
+        }
     }
 
     private CCSCustomHudLayout EnsureOperatorHud()
@@ -790,7 +836,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         return hud;
     }
 
-    private void OpenOperatorUi(CCSPlayerController player, int countdownSeconds = 30)
+    private void OpenOperatorUi(CCSPlayerController player, int countdownSeconds = 30, bool locked = false)
     {
         try
         {
@@ -798,9 +844,10 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
             var state = GetOrCreateState(GetPlayerKey(player));
             int cur = state.Operator.HasValue ? (int)state.Operator.Value : 1;
             _opUiSelected[player.Slot] = cur;
+            if (locked) _opLockedSlots.Add(player.Slot);
             NativeAPI.SetHasClassForPlayer(hud.Handle, player.Handle, OperatorRootId, "show", true);
             NativeAPI.SetInputCaptureEnabled(hud.Handle, player.Handle, true);
-            RenderOperatorUi(hud, player, cur, countdownSeconds);
+            RenderOperatorUi(hud, player, cur, countdownSeconds, confirmedLocked: locked && _confirmedThisRaid.Contains(player.SteamID));
         }
         catch (Exception ex)
         {
@@ -808,21 +855,25 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         }
     }
 
-    private void RenderOperatorUi(CCSCustomHudLayout hud, CCSPlayerController player, int selectedId, int countdownSeconds = 30)
+    private void RenderOperatorUi(CCSCustomHudLayout hud, CCSPlayerController player, int selectedId, int countdownSeconds = 30, bool confirmedLocked = false)
     {
         var def = _operators.FirstOrDefault(o => (int)o.Id == selectedId) ?? _operators[0];
         for (int i = 1; i <= 4; i++)
         {
             NativeAPI.SetHasClassForPlayer(hud.Handle, player.Handle, OperatorRootId, "Sel" + i, i == selectedId);
         }
-        NativeAPI.SetDialogVariableStringForPlayer(hud.Handle, player.Handle, OperatorRootId, "op_cd", Math.Max(0, countdownSeconds).ToString());
+        if (countdownSeconds >= 0)
+            NativeAPI.SetDialogVariableStringForPlayer(hud.Handle, player.Handle, OperatorRootId, "op_cd", Math.Max(0, countdownSeconds).ToString());
         NativeAPI.SetDialogVariableStringForPlayer(hud.Handle, player.Handle, OperatorRootId, "op_player", player.PlayerName);
-        NativeAPI.SetDialogVariableStringForPlayer(hud.Handle, player.Handle, OperatorRootId, "op_sub", $"{def.Name}  •  {def.Role}");
+        NativeAPI.SetDialogVariableStringForPlayer(hud.Handle, player.Handle, OperatorRootId, "op_sub",
+            confirmedLocked ? $"{def.Name}  •  LOCKED IN — WAITING FOR PLAYERS..." : $"{def.Name}  •  {def.Role}");
     }
 
-    private void CloseOperatorUi(CCSPlayerController player)
+    private void CloseOperatorUi(CCSPlayerController player, bool force = false)
     {
         if (!player.IsValid) return;
+        if (!force && _opLockedSlots.Contains(player.Slot)) return;
+        _opLockedSlots.Remove(player.Slot);
         _opUiSelected.Remove(player.Slot);
         if (_opHud != null && _opHud.IsValid)
         {
@@ -831,8 +882,10 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         }
     }
 
-    private void CloseOperatorUiForSlot(int slot)
+    private void CloseOperatorUiForSlot(int slot, bool force = false)
     {
+        if (!force && _opLockedSlots.Contains(slot)) return;
+        _opLockedSlots.Remove(slot);
         if (!_opUiSelected.Remove(slot)) return;
         var player = Utilities.GetPlayerFromSlot(slot);
         if (player != null && player.IsValid && _opHud != null && _opHud.IsValid)
@@ -844,8 +897,9 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
 
     private void CloseAllOperatorUis(bool destroyHud)
     {
-        foreach (int slot in _opUiSelected.Keys.ToArray()) CloseOperatorUiForSlot(slot);
+        foreach (int slot in _opUiSelected.Keys.ToArray()) CloseOperatorUiForSlot(slot, force: true);
         _opUiSelected.Clear();
+        _opLockedSlots.Clear();
         if (destroyHud && _opHud != null)
         {
             try { _opHud.Remove(); } catch { }
@@ -864,15 +918,22 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         {
             int chosen = id[3] - '0';
             _opUiSelected[player.Slot] = chosen;
-            RenderOperatorUi(_opHud, player, chosen);
+            RenderOperatorUi(_opHud, player, chosen, countdownSeconds: -1, confirmedLocked: false);
             return;
         }
 
         if (id == "op_confirm")
         {
             var def = _operators.FirstOrDefault(o => (int)o.Id == current) ?? _operators[0];
-            CloseOperatorUi(player);
             SelectOperator(player, def);
+            if (_opLockedSlots.Contains(player.Slot))
+            {
+                RenderOperatorUi(_opHud, player, current, countdownSeconds: -1, confirmedLocked: true);
+            }
+            else
+            {
+                CloseOperatorUi(player, force: true);
+            }
         }
     }
 

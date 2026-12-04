@@ -15,7 +15,7 @@ using CounterStrikeSharp.API.Modules.Utils;
 public sealed partial class ItemSpawner : BasePlugin
 {
     public override string ModuleName => "ItemSpawner";
-    public override string ModuleVersion => "1.1.0-spaceport-raidloop";
+    public override string ModuleVersion => "1.1.2-spaceport-raidloop";
     public override string ModuleAuthor => "koboshchan";
 
     private const string CatalogDirectory = "/debugtest/itemspawner";
@@ -99,6 +99,7 @@ public sealed partial class ItemSpawner : BasePlugin
     private int nextWorldLootId = 1;
     private readonly List<WorldLootItem> worldItems = new();
     private readonly UseEdgeTracker useTracker = new();
+    private readonly Dictionary<int, float> lastBuyKeyAt = new();
 
     // Minimal A/B diagnostic HUD (!invtest)
     private CCSCustomHudLayout? invLiteHud;
@@ -125,7 +126,8 @@ public sealed partial class ItemSpawner : BasePlugin
             CloseAllArmoryUis(destroyHud: true);
             DestroyInvLiteHud();
             lastSyncedHealthshotCount.Clear();
-            Server.ExecuteCommand("ammo_item_limit_healthshot 12;");
+            lastBuyKeyAt.Clear();
+            ApplySpaceportRaidCvars();
             OnRaidMapStart();
             // Pre-spawn invHud + shopHud right after map start (before players join) -> zero Overflow error!
             AddTimer(1.5f, () =>
@@ -172,6 +174,7 @@ public sealed partial class ItemSpawner : BasePlugin
             shopCaches.Remove(slot);
             shopRenderQueues.Remove(slot);
             lastSyncedHealthshotCount.Remove(slot);
+            lastBuyKeyAt.Remove(slot);
             OnRaidClientDisconnect(slot);
         });
         RegisterListener<Listeners.OnTick>(OnTick);
@@ -201,7 +204,7 @@ public sealed partial class ItemSpawner : BasePlugin
                     CloseInventoryUi(player);
                     handled = true;
                 }
-                if (shopSessions.ContainsKey(player.Slot))
+                if (shopSessions.ContainsKey(player.Slot) && !IsArmoryPreGameLocked())
                 {
                     CloseArmoryUi(player);
                     handled = true;
@@ -211,7 +214,7 @@ public sealed partial class ItemSpawner : BasePlugin
                     CloseInvLiteUi(player);
                     handled = true;
                 }
-                if (lobbyOpenSlots.Contains(player.Slot))
+                if (lobbyOpenSlots.Contains(player.Slot) && !IsLobbyPreGameLocked())
                 {
                     CloseLobbyUi(player);
                     handled = true;
@@ -220,6 +223,14 @@ public sealed partial class ItemSpawner : BasePlugin
             }
             return HookResult.Continue;
         });
+
+        // [B] key (buymenu / open_buymenu) opens Obsidian Inventory GUI; native CS2 buying is blocked
+        AddCommandListener("open_buymenu", OnBuyMenuKeyCommand, HookMode.Pre);
+        AddCommandListener("buymenu", OnBuyMenuKeyCommand, HookMode.Pre);
+        AddCommandListener("buy", OnBlockNativeBuyCommand, HookMode.Pre);
+        AddCommandListener("autobuy", OnBlockNativeBuyCommand, HookMode.Pre);
+        AddCommandListener("rebuy", OnBlockNativeBuyCommand, HookMode.Pre);
+        AddCommandListener("buyrandom", OnBlockNativeBuyCommand, HookMode.Pre);
 
         // Convenience aliases for RaidPrimary4211 native two-primary switching
         AddCommand("css_swap", "Swap between Primary 1 and Primary 2 (keybind: bind \"1\" \"css_raid_primary\")", (p, c) =>
@@ -251,14 +262,14 @@ public sealed partial class ItemSpawner : BasePlugin
         AddCommand("css_shop", "Open or close the Obsidian Armory & Field Supply", CmdToggleArmory);
         AddCommand("css_med", "Add a MediShot to Pockets/Belt (synced to CS2 [X] key)", CmdGiveMediShot);
         AddCommand("css_invtest", "Toggle minimal A/B diagnostic Panorama HUD (zero icons, zero dialog vars)", CmdToggleInvLite);
-        AddCommand("css_close", "Close all open Raid HUDs", (p, _) =>
+        AddCommand("css_close", "Close open Raid HUDs (in-raid / sandbox)", (p, _) =>
         {
             if (p != null && p.IsValid)
             {
                 CloseInventoryUi(p);
-                CloseArmoryUi(p);
+                if (!IsArmoryPreGameLocked()) CloseArmoryUi(p);
                 CloseInvLiteUi(p);
-                CloseLobbyUi(p);
+                if (!IsLobbyPreGameLocked()) CloseLobbyUi(p);
             }
         });
 
@@ -273,8 +284,64 @@ public sealed partial class ItemSpawner : BasePlugin
         CloseAllArmoryUis(destroyHud: true);
         DestroyInvLiteHud();
         lastSyncedHealthshotCount.Clear();
+        lastBuyKeyAt.Clear();
         resourcesRegistered = false;
         registeredModels.Clear();
+    }
+
+    private HookResult OnBlockNativeBuyCommand(CCSPlayerController? player, CommandInfo info)
+    {
+        if (player == null || !player.IsValid || player.IsBot) return HookResult.Continue;
+        return HookResult.Handled;
+    }
+
+    private HookResult OnBuyMenuKeyCommand(CCSPlayerController? player, CommandInfo info)
+    {
+        if (player == null || !player.IsValid || player.IsBot || player.IsHLTV)
+            return HookResult.Continue;
+
+        // Never allow [B] to interfere with locked pre-game UIs (Lobby / Operator / Armory Prep)
+        if (IsPreGameUiLocked())
+            return HookResult.Handled;
+
+        if (!player.PawnIsAlive)
+            return HookResult.Handled;
+
+        string cmdName = info.GetArg(0);
+        if (player.PlayerPawn.Value is { IsValid: true } pawn)
+        {
+            try
+            {
+                pawn.IsBuyMenuOpen = false;
+                Utilities.SetStateChanged(pawn, "CCSPlayerPawn", "m_bIsBuyMenuOpen");
+            }
+            catch { }
+        }
+
+        // Immediately close the client's native CS2 buy wheel so only our Obsidian Inventory shows
+        if (string.Equals(cmdName, "open_buymenu", StringComparison.OrdinalIgnoreCase))
+        {
+            uint pRaw = player.EntityHandle.Raw;
+            Server.NextFrame(() =>
+            {
+                if (player.IsValid && player.EntityHandle.Raw == pRaw)
+                {
+                    try { player.ExecuteClientCommand("buymenu"); } catch { }
+                }
+            });
+        }
+
+        float now = Server.CurrentTime;
+        if (lastBuyKeyAt.TryGetValue(player.Slot, out float prev) && (now - prev) < 0.25f)
+            return HookResult.Handled;
+        lastBuyKeyAt[player.Slot] = now;
+
+        if (invSessions.ContainsKey(player.Slot))
+            CloseInventoryUi(player);
+        else
+            OpenInventoryUi(player);
+
+        return HookResult.Handled;
     }
 
     private static byte[] ReadBounded(string path)

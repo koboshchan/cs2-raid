@@ -290,6 +290,19 @@ public sealed partial class ItemSpawner
         }
         if (shopSessions.ContainsKey(player.Slot))
         {
+            if (IsArmoryPreGameLocked())
+            {
+                if (shopHud != null && shopHud.IsValid)
+                {
+                    try
+                    {
+                        NativeAPI.SetHasClassForPlayer(shopHud.Handle, player.Handle, ShopRootId, "show", true);
+                        NativeAPI.SetInputCaptureEnabled(shopHud.Handle, player.Handle, true);
+                    }
+                    catch { }
+                }
+                return;
+            }
             CloseArmoryUi(player);
             return;
         }
@@ -431,7 +444,16 @@ public sealed partial class ItemSpawner
 
         if (id == "shop_close" || id == "shop_dim")
         {
+            if (IsArmoryPreGameLocked())
+                return true;
             CloseArmoryUi(player);
+            return true;
+        }
+
+        if (IsArmoryPreGameLocked() && IsPlayerPrepConfirmed(player.SteamID))
+        {
+            cart.Message = "LOADOUT LOCKED IN — WAITING FOR OTHER PLAYERS TO DEPLOY...";
+            RenderArmoryUi(shopHud, player, session);
             return true;
         }
 
@@ -574,14 +596,23 @@ public sealed partial class ItemSpawner
 
         // During Spectator Prep phase, allow empty cart ("Deploy Light / Knife Only") or paid cart staged for Deploy
         bool inSpectatorPrep = !player.PawnIsAlive || raidPhase is RaidPhase.Lobby or RaidPhase.OperatorSelect or RaidPhase.Prep;
+        if (inSpectatorPrep && raidPhase == RaidPhase.Prep && IsPlayerPrepConfirmed(player.SteamID))
+        {
+            cart.Message = "LOADOUT LOCKED IN — WAITING FOR OTHER PLAYERS TO DEPLOY...";
+            if (shopHud != null && shopHud.IsValid) RenderArmoryUi(shopHud, player, session);
+            return;
+        }
+
         if (total <= 0)
         {
             if (inSpectatorPrep && raidPhase == RaidPhase.Prep)
             {
                 stagedDeployCarts.Remove(player.SteamID);
+                cart.Message = "LIGHT DEPLOY LOCKED IN — WAITING FOR OTHER PLAYERS...";
                 player.PrintToChat("\x04[Armory]\x01 Confirmed light deploy (no purchases). Waiting for squadmates...");
-                CloseArmoryUi(player);
                 OnPlayerPrepConfirmed(player);
+                if (raidPhase == RaidPhase.Prep && shopHud != null && shopHud.IsValid && shopSessions.ContainsKey(player.Slot))
+                    RenderArmoryUi(shopHud, player, session);
                 return;
             }
             cart.Message = "Cart is empty — pick gear or MediShots first.";
@@ -611,10 +642,12 @@ public sealed partial class ItemSpawner
         if (inSpectatorPrep)
         {
             stagedDeployCarts[player.SteamID] = cart.Clone();
+            cart.Message = "LOADOUT LOCKED IN — WAITING FOR OTHER PLAYERS TO DEPLOY...";
             player.PrintToChat($"\x04[Armory]\x01 Loadout staged for Deploy (\x10${total:N0}\x01 charged, SSG Balance: \x04${newBal:N0}\x01).");
             Log($"SHOP_STAGE_SPECTATOR steam={player.SteamID} total={total} newBal={newBal} p1={cart.Primary1} p2={cart.Primary2} ps={cart.Sidearm} ar={cart.Armor} meds={cart.MediShots}");
-            CloseArmoryUi(player);
             OnPlayerPrepConfirmed(player);
+            if (raidPhase == RaidPhase.Prep && shopHud != null && shopHud.IsValid && shopSessions.ContainsKey(player.Slot))
+                RenderArmoryUi(shopHud, player, session);
             return;
         }
 
@@ -773,7 +806,10 @@ public sealed partial class ItemSpawner
         SetText("shop_slots", $"{cart.StagedSlotCount()} / 4 SLOTS");
         SetText("shop_msg", cart.Message);
 
-        // Active Tab
+        // Active Tab & Pre-Game lock state
+        bool preGameLocked = IsArmoryPreGameLocked();
+        SetCls(ShopRootId, "PreGame", preGameLocked);
+        SetCls(ShopRootId, "LockedIn", preGameLocked && IsPlayerPrepConfirmed(player.SteamID));
         SetCls(ShopRootId, "TabRif", cart.ActiveTab == "TabRif");
         SetCls(ShopRootId, "TabMid", cart.ActiveTab == "TabMid");
         SetCls(ShopRootId, "TabPis", cart.ActiveTab == "TabPis");
