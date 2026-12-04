@@ -182,6 +182,8 @@ public sealed partial class ItemSpawner
         Capabilities.RegisterPluginCapability(CapExtractState, () => QueryExtractHudState);
         Capabilities.RegisterPluginCapability(CapExtractBounds, () => () => ExtractBoundsFlat);
         Capabilities.RegisterPluginCapability(CapIsTeammate, () => AreDuoTeammates);
+        AddCommand("css_redcheck", "List currently spawned Red / Heart of Africa loose loot on Spaceport", CmdRedCheck);
+        AddCommand("css_respawnloot", "Clear and re-roll Spaceport loose raid loot (HoA, Reds, Safes, General)", CmdRespawnLoot);
         InitializeBridgeState();
 
         RegisterListener<Listeners.OnEntityTakeDamagePre>(OnRaidTakeDamagePre);
@@ -241,11 +243,23 @@ public sealed partial class ItemSpawner
         clientLastTransmitTick.Clear();
         transmitSplitLoggedSlots.Clear();
         raidPhase = RaidPhase.Lobby;
+        raidLoopEnabled = !IsContainerTestMap();
         extractionOpen = false;
         leversPulledCount = 0;
         lootSpawnInProgress = false;
         nextSquadId = 1;
         raidMatchId++;
+
+        if (IsContainerTestMap())
+        {
+            AddTimer(1.2f, () =>
+            {
+                if (!IsContainerTestMap()) return;
+                ApplyContainerTestCvars();
+                try { EnsureInventoryHud(out _); } catch { }
+            });
+            return;
+        }
 
         AddTimer(1.5f, () =>
         {
@@ -297,6 +311,16 @@ public sealed partial class ItemSpawner
         extractionOpen = false;
         leversPulledCount = 0;
         lootSpawnInProgress = false;
+    }
+
+    private static void ApplyContainerTestCvars()
+    {
+        Server.ExecuteCommand(
+            "mp_teammates_are_enemies 0; mp_respawn_on_death_t 1; mp_respawn_on_death_ct 1; " +
+            "mp_ignore_round_win_conditions 1; mp_roundtime 60; mp_roundtime_defuse 60; " +
+            "mp_autoteambalance 0; mp_limitteams 0; mp_warmup_end; " +
+            "mp_free_armor 2; mp_buy_anywhere 1; mp_buytime 9999; mp_startmoney 16000; " +
+            "sv_infinite_ammo 2;");
     }
 
     private static void ApplySpaceportRaidCvars()
@@ -503,6 +527,23 @@ public sealed partial class ItemSpawner
 
     private HookResult OnRaidRoundStart(EventRoundStart ev, GameEventInfo info)
     {
+        if (IsContainerTestMap())
+        {
+            raidLoopEnabled = false;
+            ApplyContainerTestCvars();
+            AddTimer(0.45f, () =>
+            {
+                if (!IsContainerTestMap()) return;
+                try { EnsureInventoryHud(out _); } catch { }
+                try { EnsureContainerHud(out _); } catch { }
+                if (worldContainers.Count == 0 || !worldContainers.Any(c => c.Prop != null && c.Prop.IsValid))
+                {
+                    SpawnContainerTestGallery();
+                }
+            });
+            return HookResult.Continue;
+        }
+
         ApplySpaceportRaidCvars();
         DisableIndoorWaterTriggers();
         RefreshTransmitSplitCache();
@@ -1677,80 +1718,131 @@ public sealed partial class ItemSpawner
             return;
         }
 
-        List<ItemSelection> reds = allReady.Where(x => x.Quality >= 6).ToList();
-        List<ItemSelection> golds = allReady.Where(x => x.Quality == 5).ToList();
-        List<ItemSelection> mid = allReady.Where(x => x.Quality is 3 or 4).ToList();
-        List<ItemSelection> common = allReady.Where(x => x.Quality <= 2).ToList();
+        // Filter out keycards/copies/repair kits from Red Valuable loose spawns so Red spots spawn true Delta Force Red Collectibles!
+        static bool IsKeycardOrCopy(ItemSelection x) =>
+            x.Id.StartsWith("1505", StringComparison.Ordinal) ||
+            x.Section.Equals("keycards", StringComparison.OrdinalIgnoreCase) ||
+            x.DisplayName.Contains("(Copy)", StringComparison.OrdinalIgnoreCase) ||
+            x.DisplayName.Contains("Keycard", StringComparison.OrdinalIgnoreCase);
+
+        static bool IsTrueRedValuable(ItemSelection x) =>
+            x.Quality >= 6 &&
+            !IsKeycardOrCopy(x) &&
+            !x.Id.StartsWith("1406", StringComparison.Ordinal) &&
+            !x.Id.StartsWith("1499", StringComparison.Ordinal);
+
+        List<ItemSelection> reds = allReady.Where(IsTrueRedValuable).ToList();
+        if (reds.Count == 0) reds = allReady.Where(x => x.Quality >= 6 && !IsKeycardOrCopy(x)).ToList();
+        if (reds.Count == 0) reds = allReady.Where(x => x.Quality >= 6).ToList();
+
+        List<ItemSelection> golds = allReady.Where(x => x.Quality == 5 && !IsKeycardOrCopy(x)).ToList();
+        List<ItemSelection> purples = allReady.Where(x => x.Quality == 4 && !IsKeycardOrCopy(x)).ToList();
+        List<ItemSelection> blues = allReady.Where(x => x.Quality == 3 && !IsKeycardOrCopy(x)).ToList();
+        List<ItemSelection> greens = allReady.Where(x => x.Quality == 2 && !IsKeycardOrCopy(x)).ToList();
+        List<ItemSelection> whites = allReady.Where(x => x.Quality <= 1 && !IsKeycardOrCopy(x)).ToList();
         if (reds.Count == 0) reds = allReady;
         if (golds.Count == 0) golds = allReady;
-        if (mid.Count == 0) mid = allReady;
-        if (common.Count == 0) common = allReady;
+        if (purples.Count == 0) purples = golds;
+        if (blues.Count == 0) blues = purples;
+        if (greens.Count == 0) greens = blues;
+        if (whites.Count == 0) whites = greens;
 
         Random rng = new();
-        Queue<(ItemSelection Spec, Vector Pos, QAngle Ang)> pending = new();
+        Queue<(ItemSelection Spec, Vector Pos, QAngle Ang, string Label)> pending = new();
+        HashSet<string> usedCoords = new(StringComparer.Ordinal);
 
         void QueueBatch(List<LootPointDef> spots, int count, Func<ItemSelection> pickItem)
         {
-            foreach (LootPointDef pt in spots.Where(s => !IsPointInsideBrokenBridgeGap(s.X, s.Y, s.Z)).OrderBy(_ => rng.Next()).Take(count))
+            foreach (LootPointDef pt in spots.Where(s => !IsPointInsideBrokenBridgeGap(s.X, s.Y, s.Z)).OrderBy(_ => rng.Next()))
             {
-                if (pending.Count >= 40) return;
+                if (count <= 0 || pending.Count >= 64) return;
+                string ck = $"{Math.Round(pt.X)}:{Math.Round(pt.Y)}:{Math.Round(pt.Z)}";
+                if (!usedCoords.Add(ck)) continue;
                 ItemSelection spec = pickItem();
-                pending.Enqueue((spec, new Vector(pt.X, pt.Y, pt.Z + 12f), new QAngle(0f, (float)(rng.NextDouble() * 360.0), 0f)));
+                pending.Enqueue((spec, new Vector(pt.X, pt.Y, pt.Z + 10f), new QAngle(0f, (float)(rng.NextDouble() * 360.0), 0f), pt.Label ?? ""));
+                count--;
             }
         }
 
-        // 1. Confirmed Heart of Africa spot (try exact Heart of Africa item first!)
+        // 1. Confirmed Heart of Africa spots: 1 guaranteed Heart of Africa + 1 mythic Red valuable (Sea Tear / Top Red)
         ItemSelection? hoaSpec = null;
         try { hoaSpec = catalog.Select("Heart of Africa"); } catch { }
+        ItemSelection? seaTearSpec = null;
+        try { seaTearSpec = catalog.Select("15080050142"); } catch { }
         QueueBatch(lootHoaPoints, 1, () => hoaSpec ?? reds[rng.Next(reds.Count)]);
+        QueueBatch(lootHoaPoints, 1, () => seaTearSpec ?? reds[rng.Next(reds.Count)]);
 
-        // 2. Confirmed Red-tier spots (3 mythic/red valuables)
-        QueueBatch(lootRedPoints, 3, () => reds[rng.Next(reds.Count)]);
+        // 2. Confirmed Spaceport Red-tier loose spots (14 authentic Red collectibles across CEO/Buoyancy/Centrifuge/Blue/Black/Central!)
+        QueueBatch(lootRedPoints, 14, () => reds[rng.Next(reds.Count)]);
 
-        // 3. Big Safe spots (6 gold/red items)
-        QueueBatch(lootSafePoints, 6, () => rng.NextDouble() < 0.35 ? reds[rng.Next(reds.Count)] : golds[rng.Next(golds.Count)]);
+        // 3. Big Safe spots (8 gold/red valuables)
+        QueueBatch(lootSafePoints, 8, () => rng.NextDouble() < 0.45 ? reds[rng.Next(reds.Count)] : golds[rng.Next(golds.Count)]);
 
-        // 4. General Spaceport loot spots (30 weighted loot items)
-        QueueBatch(lootGeneralPoints, 30, () =>
+        // 4. General Spaceport loose-loot spots (36 weighted across White/Green/Blue/Purple/Gold)
+        QueueBatch(lootGeneralPoints, 36, () =>
         {
             double r = rng.NextDouble();
             if (r < 0.08) return golds[rng.Next(golds.Count)];
-            if (r < 0.55) return mid[rng.Next(mid.Count)];
-            return common[rng.Next(common.Count)];
+            if (r < 0.26) return purples[rng.Next(purples.Count)];
+            if (r < 0.52) return blues[rng.Next(blues.Count)];
+            if (r < 0.78) return greens[rng.Next(greens.Count)];
+            return whites[rng.Next(whites.Count)];
         });
 
-        // Stagger spawns (2 props every 0.20s) to keep every netframe tiny (<4 KB) and prevent overflow!
+        // Stagger spawns (2 props every 0.16s) to keep every netframe tiny (<4 KB) and prevent overflow!
         lootSpawnInProgress = true;
         int curMatch = raidMatchId;
         int spawnedTotal = 0;
+        int spawnedReds = 0;
 
         void SpawnNextSlice()
         {
-            if (raidMatchId != curMatch || (raidPhase != RaidPhase.Deploy && raidPhase != RaidPhase.Active))
+            if (raidMatchId != curMatch && raidPhase == RaidPhase.Lobby)
             {
                 lootSpawnInProgress = false;
                 return;
             }
             int batch = 0;
-            while (batch < 2 && pending.Count > 0 && worldItems.Count < 46)
+            while (batch < 2 && pending.Count > 0 && worldItems.Count < MaxWorldItems - 12)
             {
                 var next = pending.Dequeue();
                 if (TrySpawnWorldItem(next.Spec, next.Pos, next.Ang, new Vector(0, 0, 0), out _))
+                {
                     spawnedTotal++;
+                    if (next.Spec.Quality >= 6) spawnedReds++;
+                }
                 batch++;
             }
-            if (pending.Count > 0 && worldItems.Count < 46)
+            if (pending.Count > 0 && worldItems.Count < MaxWorldItems - 12)
             {
-                AddTimer(0.20f, SpawnNextSlice);
+                AddTimer(0.16f, SpawnNextSlice);
             }
             else
             {
                 lootSpawnInProgress = false;
-                Log($"RAID_LOOT_SPAWNED total={spawnedTotal} hoa={lootHoaPoints.Count} red={lootRedPoints.Count} safe={lootSafePoints.Count} gen={lootGeneralPoints.Count}");
+                Log($"RAID_LOOT_SPAWNED total={spawnedTotal} reds={spawnedReds} hoaPts={lootHoaPoints.Count} redPts={lootRedPoints.Count} safePts={lootSafePoints.Count} genPts={lootGeneralPoints.Count}");
             }
         }
 
         SpawnNextSlice();
+    }
+
+    private void CmdRedCheck(CCSPlayerController? player, CommandInfo cmd)
+    {
+        var reds = worldItems.Where(w => !w.PickedUp && w.Anchor.IsValid && w.Spec.Quality >= 6).ToList();
+        cmd.ReplyToCommand($"[RedLoot] Active world items={worldItems.Count}, Reds(Q6)={reds.Count}:");
+        foreach (var w in reds.Take(20))
+        {
+            Vector? p = w.Anchor.AbsOrigin;
+            cmd.ReplyToCommand($"  • {w.Spec.DisplayName} ({RarityStyle.FormatCompactValue(w.Spec.Value)}, {w.Spec.GridW}x{w.Spec.GridH}) @ ({p?.X:F0}, {p?.Y:F0}, {p?.Z:F0})");
+        }
+    }
+
+    private void CmdRespawnLoot(CCSPlayerController? player, CommandInfo cmd)
+    {
+        ResetWorldState();
+        SpawnSpaceportRaidLoot();
+        cmd.ReplyToCommand("[RedLoot] Cleared and re-rolling Spaceport loose loot (HoA + 14 Reds + 8 Safes + 36 General).");
     }
 
     // -------------------------------------------------------------------------

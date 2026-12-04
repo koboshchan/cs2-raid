@@ -237,6 +237,28 @@ public sealed class PlayerBlockInventory
         return null;
     }
 
+    public GridItemInstance? TryAddTo(ItemSelection spec, GridContainerKind kind)
+    {
+        GridContainer c = GetContainer(kind);
+        if (c.TryFindSpot(spec.GridW, spec.GridH, out int x, out int y, out int w, out int h))
+        {
+            GridItemInstance inst = new()
+            {
+                InstanceId = nextInstanceId++,
+                Spec = spec,
+                Container = c.Kind,
+                X = x,
+                Y = y,
+                W = w,
+                H = h,
+                Quantity = 1,
+            };
+            c.Items.Add(inst);
+            return inst;
+        }
+        return null;
+    }
+
     public GridItemInstance? TryAutoAdd(ItemSelection spec)
     {
         GridContainer[] order = (spec.Quality >= 6 && spec.GridW == 1 && spec.GridH == 1)

@@ -14,5 +14,6 @@
       <Private>false</Private>
     </Reference>
     <EmbeddedResource Include="bridge_states.json" />
+    <EmbeddedResource Include="containers_spec.json" />
   </ItemGroup>
 </Project>

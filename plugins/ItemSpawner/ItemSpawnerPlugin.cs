@@ -18,7 +18,7 @@ using CounterStrikeSharp.API.Modules.Utils;
 public sealed partial class ItemSpawner : BasePlugin
 {
     public override string ModuleName => "ItemSpawner";
-    public override string ModuleVersion => "1.4.2-spaceport-raidloop";
+    public override string ModuleVersion => "1.5.0-spaceport-containers";
     public override string ModuleAuthor => "koboshchan";
     private bool pluginUnloaded;
 
@@ -29,7 +29,7 @@ public sealed partial class ItemSpawner : BasePlugin
     private const string ShopRootId = "RaidShopRoot";
     private const string InvLiteHudResource = "panorama/layout/custom_game/raid_inv_lite.vxml_c";
     private const string InvLiteRootId = "InvLiteRoot";
-    private const int MaxWorldItems = 64;
+    private const int MaxWorldItems = 128;
     private const int MaxInvCallsPerTick = 2;
 
     private sealed class WorldLootItem
@@ -128,11 +128,13 @@ public sealed partial class ItemSpawner : BasePlugin
             ResetWorldState();
             CloseAllInventoryUis(destroyHud: true);
             CloseAllArmoryUis(destroyHud: true);
+            CloseAllContainerUis(destroyHud: true);
             DestroyInvLiteHud();
             lastSyncedHealthshotCount.Clear();
             lastBuyKeyAt.Clear();
             ApplySpaceportRaidCvars();
             OnRaidMapStart();
+            OnContainersMapStart();
             // Pre-spawn invHud + shopHud right after map start (before players join) -> zero Overflow error!
             AddTimer(1.5f, () =>
             {
@@ -161,6 +163,8 @@ public sealed partial class ItemSpawner : BasePlugin
             ResetWorldState();
             CloseAllInventoryUis(destroyHud: true);
             CloseAllArmoryUis(destroyHud: true);
+            CloseAllContainerUis(destroyHud: true);
+            ClearWorldContainers();
             DestroyInvLiteHud();
             lastSyncedHealthshotCount.Clear();
             OnRaidMapEnd();
@@ -173,6 +177,7 @@ public sealed partial class ItemSpawner : BasePlugin
             invLiteOpenSlots.Remove(slot);
             CloseInventoryForSlot(slot);
             CloseArmoryForSlot(slot);
+            CloseContainerForSlot(slot);
             hudCaches.Remove(slot);
             invRenderQueues.Remove(slot);
             shopCaches.Remove(slot);
@@ -215,6 +220,12 @@ public sealed partial class ItemSpawner : BasePlugin
                 if ((shopSessions.ContainsKey(player.Slot) || shopCaptured) && !IsArmoryPreGameLocked())
                 {
                     CloseArmoryUi(player);
+                    handled = true;
+                }
+                bool cntCaptured = containerHud != null && containerHud.IsValid && NativeAPI.IsInputCaptureEnabled(containerHud.Handle, player.Handle);
+                if (containerSessions.ContainsKey(player.Slot) || cntCaptured)
+                {
+                    CloseContainerSearchUi(player);
                     handled = true;
                 }
                 if (invLiteOpenSlots.Contains(player.Slot))
@@ -275,6 +286,7 @@ public sealed partial class ItemSpawner : BasePlugin
             if (p != null && p.IsValid)
             {
                 CloseInventoryUi(p);
+                CloseContainerSearchUi(p);
                 if (!IsArmoryPreGameLocked()) CloseArmoryUi(p);
                 CloseInvLiteUi(p);
                 if (!IsLobbyPreGameLocked()) CloseLobbyUi(p);
@@ -282,6 +294,7 @@ public sealed partial class ItemSpawner : BasePlugin
         });
 
         InitializeRaidLoop();
+        InitializeContainerSystem();
     }
 
     public override void Unload(bool hotReload)
@@ -297,6 +310,8 @@ public sealed partial class ItemSpawner : BasePlugin
         ResetWorldState();
         CloseAllInventoryUis(destroyHud: true);
         CloseAllArmoryUis(destroyHud: true);
+        CloseAllContainerUis(destroyHud: true);
+        ClearWorldContainers();
         DestroyInvLiteHud();
         lastSyncedHealthshotCount.Clear();
         lastBuyKeyAt.Clear();
@@ -418,6 +433,7 @@ public sealed partial class ItemSpawner : BasePlugin
             manifest.AddResource("panorama/layout/custom_game/extracthud.vxml");
             manifest.AddResource(ExtractLeverModel);
             PrecacheBridgeModels(manifest);
+            PrecacheContainerAssets(manifest);
         }
         catch (Exception ex)
         {
@@ -488,6 +504,9 @@ public sealed partial class ItemSpawner : BasePlugin
             }
 
             CEntityKeyValues kv = new();
+            kv.SetString("model", item.Model);
+            kv.SetVector("origin", origin);
+            kv.SetAngle("angles", angles);
             kv.SetInt("physicsmode", 2);  // Non-Solid, Server-side (smooth push, never blocks players)
             kv.SetInt("spawnflags", 2);   // Don't take physics damage (won't break when shot)
             prop.DispatchSpawn(kv);
@@ -909,6 +928,9 @@ public sealed partial class ItemSpawner : BasePlugin
             DrainLobbyRenderQueues();
         }
 
+        // Tick container progressive search & HUD render queues
+        TickContainerSearch();
+
         // Poll CS2 native [X] MediShot consumption every 16 ticks (~0.25s)
         if ((Server.TickCount % 16) == 0)
         {
@@ -976,13 +998,29 @@ public sealed partial class ItemSpawner : BasePlugin
                 continue;
             }
 
-            // [E] pickup of looked-at world loot items (prompt HUD intentionally omitted)
+            // Show center-HTML prompt when looking at an interactive lootable container
+            if (worldContainers.Count > 0 && (Server.TickCount % 8) == 0)
+            {
+                string? cPrompt = GetContainerPromptHtml(player);
+                if (cPrompt != null)
+                {
+                    try { player.PrintToCenterHtml(cPrompt); } catch { }
+                }
+            }
+
+            // [E] pickup of looked-at world loot items & interactive containers
             bool useDown = (player.Buttons & PlayerButtons.Use) != 0;
             useTracker.Observe(player.Slot, pawn.Handle, useDown, now);
             bool freshUse = useTracker.Fresh(player.Slot, pawn.Handle, useDown, now);
             if (!freshUse) continue;
 
             if (TryHandleLeverInteract(player, pawn))
+            {
+                useTracker.Consume(player.Slot);
+                continue;
+            }
+
+            if (TryInteractContainerOnUse(player))
             {
                 useTracker.Consume(player.Slot);
                 continue;
@@ -1227,6 +1265,8 @@ public sealed partial class ItemSpawner : BasePlugin
             }
             return;
         }
+        if (TryHandleContainerHudClick(player, layout, id))
+            return;
         if (TryHandleArmoryHudClick(player, layout, id))
             return;
         if (HandleLobbyHudClick(player, layout, id))
