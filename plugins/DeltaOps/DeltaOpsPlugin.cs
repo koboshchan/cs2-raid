@@ -5,6 +5,7 @@ using CounterStrikeSharp.API.Core.Attributes.Registration;
 using CounterStrikeSharp.API.Core.Capabilities;
 using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Cvars;
+using CounterStrikeSharp.API.Modules.Memory.DynamicFunctions;
 using CounterStrikeSharp.API.Modules.Timers;
 using CounterStrikeSharp.API.Modules.Utils;
 using Microsoft.Extensions.Logging;
@@ -71,7 +72,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
             "Stinger",
             "Support",
             "Hive-Tech Smoke Screen",
-            "Deploys a 5-segment smoke wall along your aim line. Carries 1 recharging Smoke and a permanent non-droppable Hive-Tech Zeus.",
+            "Deploys an 8-segment smoke wall along your aim line. Carries 1 recharging Smoke and a permanent non-droppable Hive-Tech Zeus.",
             "Hive-Tech Zeus (20% per use, recharges every 30s): Right-click heals self +60 HP, left-click heals teammate +60 HP or deals 45% HP ignoring armor to enemies."),
         new(
             OperatorId.Luna,
@@ -94,6 +95,11 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
     private readonly Dictionary<string, CssTimer> _outlineTimers = new(StringComparer.Ordinal);
     private CssTimer? _maintenanceTimer;
 
+    // Verified Linux CS2 server signature for CSmokeGrenadeProjectile::Create(origin, angles, velocity, angImpulse, owner, itemDefIndex=45, teamNum)
+    private const string SmokeCreateLinuxSig = "55 4C 89 C1 48 89 E5 41 57 41 56";
+    private MemoryFunctionWithReturn<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, int, int, IntPtr>? _smokeCreateFunc;
+    private bool _smokeCreateInitAttempted;
+
     public DeltaOpsConfig Config { get; set; } = new();
 
     private const string OperatorHudResource = "panorama/layout/custom_game/raid_operator_select.vxml_c";
@@ -103,7 +109,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
     private readonly HashSet<int> _opLockedSlots = new();
 
     public override string ModuleName => "Delta Ops";
-    public override string ModuleVersion => "2.2.3-spaceport-raidloop";
+    public override string ModuleVersion => "2.2.5-stinger-8smoke-grenade-fix";
 
     private static readonly PluginCapability<Action<int, int>> CapOpenOpUi = new("deltaops:open_ui");
     private static readonly PluginCapability<Action<int>> CapCloseOpUi = new("deltaops:close_ui");
@@ -130,10 +136,10 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         config.DWolfSmokeRefreshSeconds = Math.Clamp(config.DWolfSmokeRefreshSeconds, 5f, 300f);
 
         config.StingerSmokeLineCooldownSeconds = Math.Clamp(config.StingerSmokeLineCooldownSeconds, 1f, 300f);
-        config.StingerLongSmokeClouds = Math.Clamp(config.StingerLongSmokeClouds, 1, 8);
+        config.StingerLongSmokeClouds = Math.Clamp(config.StingerLongSmokeClouds, 1, 12);
         config.StingerLongSmokeSpacing = Math.Clamp(config.StingerLongSmokeSpacing, 80f, 320f);
         config.StingerLongSmokeStartDistance = Math.Clamp(config.StingerLongSmokeStartDistance, 0f, 400f);
-        config.StingerLongSmokeRange = Math.Clamp(config.StingerLongSmokeRange, 300f, 1800f);
+        config.StingerLongSmokeRange = Math.Clamp(config.StingerLongSmokeRange, 300f, 2400f);
         config.StingerHealAmount = Math.Clamp(config.StingerHealAmount, 1, 200);
         config.StingerEnemyDamagePercent = Math.Clamp(config.StingerEnemyDamagePercent, 0.05f, 0.95f);
         config.StingerZeusCostPercent = Math.Clamp(config.StingerZeusCostPercent, 5, 100);
@@ -167,6 +173,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         RegisterEventHandler<EventRoundEnd>(OnRoundEnd);
         RegisterEventHandler<EventPlayerDeath>(OnPlayerDeath);
         RegisterEventHandler<EventPlayerHurt>(OnPlayerHurt);
+        RegisterEventHandler<EventGrenadeThrown>(OnGrenadeThrown);
         RegisterEventHandler<EventGameEnd>(OnMatchEnded);
         RegisterEventHandler<EventCsWinPanelMatch>(OnMatchEnded);
         RegisterEventHandler<EventCsMatchEndRestart>(OnMatchEnded);
@@ -658,7 +665,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
 
             if (heMax > 0)
             {
-                var heCount = GetGrenadeCount(player, "weapon_hegrenade", ammoIndex: 14);
+                var heCount = GetGrenadeCount(player, "weapon_hegrenade");
                 if (heCount < heMax)
                 {
                     if (state.NextHeRefreshMs == 0)
@@ -668,7 +675,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
                     else if (now >= state.NextHeRefreshMs)
                     {
                         GiveGrenade(player, "weapon_hegrenade");
-                        var after = GetGrenadeCount(player, "weapon_hegrenade", ammoIndex: 14);
+                        var after = Math.Max(heCount + 1, GetGrenadeCount(player, "weapon_hegrenade"));
                         state.NextHeRefreshMs = after < heMax ? now + (long)(heRefresh * 1000f) : 0;
                     }
                 }
@@ -687,7 +694,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
 
             if (smokeMax > 0)
             {
-                var smokeCount = GetGrenadeCount(player, "weapon_smokegrenade", ammoIndex: 16);
+                var smokeCount = GetGrenadeCount(player, "weapon_smokegrenade");
                 if (smokeCount < smokeMax)
                 {
                     if (state.NextSmokeRefreshMs == 0)
@@ -697,7 +704,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
                     else if (now >= state.NextSmokeRefreshMs)
                     {
                         GiveGrenade(player, "weapon_smokegrenade");
-                        var after = GetGrenadeCount(player, "weapon_smokegrenade", ammoIndex: 16);
+                        var after = Math.Max(smokeCount + 1, GetGrenadeCount(player, "weapon_smokegrenade"));
                         state.NextSmokeRefreshMs = after < smokeMax ? now + (long)(smokeRefresh * 1000f) : 0;
                     }
                 }
@@ -1090,8 +1097,8 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         switch (op)
         {
             case OperatorId.DWolf:
-                EnsureGrenadeCount(player, "weapon_hegrenade", 14, Config.DWolfHeMax);
-                EnsureGrenadeCount(player, "weapon_smokegrenade", 16, Config.DWolfSmokeMax);
+                EnsureGrenadeCount(player, "weapon_hegrenade", Config.DWolfHeMax);
+                EnsureGrenadeCount(player, "weapon_smokegrenade", Config.DWolfSmokeMax);
                 break;
 
             case OperatorId.Stinger:
@@ -1099,15 +1106,15 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
                 {
                     player.GiveNamedItem("weapon_taser");
                 }
-                EnsureGrenadeCount(player, "weapon_smokegrenade", 16, Config.StingerSmokeMax);
+                EnsureGrenadeCount(player, "weapon_smokegrenade", Config.StingerSmokeMax);
                 break;
 
             case OperatorId.Luna:
-                EnsureGrenadeCount(player, "weapon_hegrenade", 14, Config.LunaHeMax);
+                EnsureGrenadeCount(player, "weapon_hegrenade", Config.LunaHeMax);
                 break;
 
             case OperatorId.Vyron:
-                EnsureGrenadeCount(player, "weapon_hegrenade", 14, Config.VyronHeMax);
+                EnsureGrenadeCount(player, "weapon_hegrenade", Config.VyronHeMax);
                 break;
         }
     }
@@ -1367,79 +1374,123 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         var origin = pawn?.AbsOrigin;
         if (pawn == null || !pawn.IsValid || origin == null) return 0;
 
+        // Horizontal aim direction (yaw only) so looking slightly down/up still deploys a full 5-cloud wall ahead
+        var horizAngles = new QAngle(0f, pawn.EyeAngles.Y, 0f);
         var forward = new Vector();
-        NativeAPI.AngleVectors(pawn.EyeAngles.Handle, forward.Handle, IntPtr.Zero, IntPtr.Zero);
+        NativeAPI.AngleVectors(horizAngles.Handle, forward.Handle, IntPtr.Zero, IntPtr.Zero);
 
         var traceStart = new Vector(origin.X, origin.Y, origin.Z + 48f);
-        var forwardTrace = Trace.TraceShape(traceStart, pawn.EyeAngles, pawn);
+        var forwardTrace = Trace.TraceShape(traceStart, horizAngles, pawn);
         var maxDistance = Config.StingerLongSmokeRange;
         if (forwardTrace.DidHit())
         {
-            maxDistance = Math.Min(maxDistance, forwardTrace.Fraction * 8192f);
+            maxDistance = Math.Min(maxDistance, Math.Max(48f, forwardTrace.Fraction * 8192f - 28f));
         }
 
-        var spawned = 0;
+        int teamNum = player.TeamNum is 2 or 3 ? player.TeamNum : 3;
+        var points = new List<Vector>(Config.StingerLongSmokeClouds);
         for (var i = 0; i < Config.StingerLongSmokeClouds; i++)
         {
             var distance = Config.StingerLongSmokeStartDistance + i * Config.StingerLongSmokeSpacing;
-            if (distance > maxDistance) break;
+            if (distance > maxDistance)
+            {
+                if (i == 0 && maxDistance >= 48f)
+                {
+                    distance = maxDistance;
+                }
+                else
+                {
+                    break;
+                }
+            }
 
             var pathPoint = new Vector(
                 origin.X + forward.X * distance,
                 origin.Y + forward.Y * distance,
-                origin.Z + forward.Z * distance);
+                origin.Z);
             var downStart = new Vector(pathPoint.X, pathPoint.Y, pathPoint.Z + 96f);
             var downEnd = new Vector(pathPoint.X, pathPoint.Y, pathPoint.Z - 512f);
             var floorTrace = Trace.TraceEndShape(downStart, downEnd, pawn);
-            var detonationPoint = floorTrace.DidHit() ? floorTrace.HitPoint : pathPoint;
-            detonationPoint.Z += 2f;
+            var detonationPoint = floorTrace.DidHit()
+                ? new Vector(floorTrace.HitPoint.X, floorTrace.HitPoint.Y, floorTrace.HitPoint.Z + 14f)
+                : new Vector(pathPoint.X, pathPoint.Y, pathPoint.Z + 14f);
 
-            if (CreateSmokeCloud(pawn, detonationPoint, 0.08f + i * 0.08f))
+            points.Add(detonationPoint);
+        }
+
+        if (points.Count == 0) return 0;
+
+        var pawnHandleRaw = pawn.EntityHandle.Raw;
+        for (var i = 0; i < points.Count; i++)
+        {
+            var pt = points[i];
+            float delay = i * 0.12f;
+            if (delay <= 0.001f)
             {
-                spawned++;
+                SpawnNativeSmokeAt(pawn, pt, teamNum);
+            }
+            else
+            {
+                AddTimer(delay, () =>
+                {
+                    var p = Utilities.GetEntityFromIndex<CCSPlayerPawn>((int)(pawnHandleRaw & 0x3FFF));
+                    if (p != null && p.IsValid)
+                    {
+                        SpawnNativeSmokeAt(p, pt, teamNum);
+                    }
+                }, TimerFlags.STOP_ON_MAPCHANGE);
             }
         }
 
-        return spawned;
+        return points.Count;
     }
 
-    private bool CreateSmokeCloud(CCSPlayerPawn pawn, Vector position, float detonationDelay)
+    private MemoryFunctionWithReturn<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, int, int, IntPtr>? GetSmokeCreateFunc()
     {
-        var projectile = Utilities.CreateEntityByName<CSmokeGrenadeProjectile>("smokegrenade_projectile");
-        if (projectile == null || !projectile.IsValid) return false;
-
-        projectile.Teleport(position, null, new Vector(0, 0, 0));
-        projectile.DispatchSpawn();
-        projectile.IsLive = true;
-        projectile.IsSmokeGrenade = true;
-        projectile.SpawnTime = Server.CurrentTime;
-        projectile.DetonateTime = Server.CurrentTime + detonationDelay;
-        projectile.InitialPosition.X = position.X;
-        projectile.InitialPosition.Y = position.Y;
-        projectile.InitialPosition.Z = position.Z;
-        projectile.OriginalSpawnLocation.X = position.X;
-        projectile.OriginalSpawnLocation.Y = position.Y;
-        projectile.OriginalSpawnLocation.Z = position.Z;
-        projectile.DidSmokeEffect = false;
-        projectile.SmokeEffectTickBegin = 0;
-        projectile.SmokeDetonationPos.X = position.X;
-        projectile.SmokeDetonationPos.Y = position.Y;
-        projectile.SmokeDetonationPos.Z = position.Z;
-        projectile.Thrower.Raw = pawn.EntityHandle.Raw;
-        projectile.OriginalThrower.Raw = pawn.EntityHandle.Raw;
-        projectile.OwnerEntity.Raw = pawn.EntityHandle.Raw;
-
-        AddTimer(detonationDelay, () =>
+        if (!_smokeCreateInitAttempted)
         {
-            if (projectile == null || !projectile.IsValid) return;
-            projectile.SmokeDetonationPos.X = position.X;
-            projectile.SmokeDetonationPos.Y = position.Y;
-            projectile.SmokeDetonationPos.Z = position.Z;
-            projectile.SmokeEffectTickBegin = Server.TickCount;
-            projectile.AcceptInput("Detonate");
-        }, TimerFlags.STOP_ON_MAPCHANGE);
+            _smokeCreateInitAttempted = true;
+            try
+            {
+                _smokeCreateFunc = new MemoryFunctionWithReturn<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, int, int, IntPtr>(SmokeCreateLinuxSig);
+                Logger.LogInformation("[DeltaOps] Resolved CSmokeGrenadeProjectile::Create native function.");
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning("[DeltaOps] Failed to resolve CSmokeGrenadeProjectile::Create: {Msg}", ex.Message);
+                _smokeCreateFunc = null;
+            }
+        }
+        return _smokeCreateFunc;
+    }
 
-        return true;
+    private bool SpawnNativeSmokeAt(CCSPlayerPawn pawn, Vector position, int teamNum)
+    {
+        var fn = GetSmokeCreateFunc();
+        if (fn != null)
+        {
+            try
+            {
+                var angles = new QAngle(0f, 0f, 0f);
+                var velocity = new Vector(0f, 0f, -12f);
+                var angImpulse = new Vector(0f, 0f, 0f);
+                var ptr = fn.Invoke(position.Handle, angles.Handle, velocity.Handle, angImpulse.Handle, pawn.Handle, 45, teamNum);
+                if (ptr != IntPtr.Zero)
+                {
+                    var proj = new CSmokeGrenadeProjectile(ptr);
+                    if (proj.IsValid)
+                    {
+                        // Small downward settle triggers native CS2 volumetric smoke detonation immediately on floor touch
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning("[DeltaOps] CSmokeGrenadeProjectile::Create invoke failed: {Msg}", ex.Message);
+            }
+        }
+        return false;
     }
 
     private void SpawnBeam(Vector start, Vector end, Color color)
@@ -1547,21 +1598,74 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         return false;
     }
 
-    private static int GetGrenadeCount(CCSPlayerController player, string designerName, int ammoIndex)
+    private HookResult OnGrenadeThrown(EventGrenadeThrown @event, GameEventInfo info)
+    {
+        var player = @event.Userid;
+        if (player == null || !IsHumanInMatch(player) || !player.PawnIsAlive)
+            return HookResult.Continue;
+
+        var state = GetExistingState(player);
+        if (state?.Operator == null)
+            return HookResult.Continue;
+
+        var op = state.Operator.Value;
+        var wpn = (@event.Weapon ?? "").Trim().ToLowerInvariant();
+        var now = Environment.TickCount64;
+
+        if (wpn == "hegrenade" || wpn == "weapon_hegrenade")
+        {
+            var (heMax, heRefresh) = op switch
+            {
+                OperatorId.DWolf => (Config.DWolfHeMax, Config.DWolfHeRefreshSeconds),
+                OperatorId.Luna => (Config.LunaHeMax, Config.LunaHeRefreshSeconds),
+                OperatorId.Vyron => (Config.VyronHeMax, Config.VyronHeRefreshSeconds),
+                _ => (0, 0f)
+            };
+            // Start recharge countdown ONLY if not already ticking (preserves chain for 2nd throw!)
+            if (heMax > 0 && state.NextHeRefreshMs == 0)
+            {
+                state.NextHeRefreshMs = now + (long)(heRefresh * 1000f);
+            }
+        }
+        else if (wpn == "smokegrenade" || wpn == "weapon_smokegrenade")
+        {
+            var (smokeMax, smokeRefresh) = op switch
+            {
+                OperatorId.DWolf => (Config.DWolfSmokeMax, Config.DWolfSmokeRefreshSeconds),
+                OperatorId.Stinger => (Config.StingerSmokeMax, Config.StingerSmokeRefreshSeconds),
+                _ => (0, 0f)
+            };
+            if (smokeMax > 0 && state.NextSmokeRefreshMs == 0)
+            {
+                state.NextSmokeRefreshMs = now + (long)(smokeRefresh * 1000f);
+            }
+        }
+
+        return HookResult.Continue;
+    }
+
+    private static int GetGrenadeCount(CCSPlayerController player, string designerName)
     {
         var ws = player.PlayerPawn.Value?.WeaponServices;
         if (ws == null) return 0;
 
-        // Primary check: WeaponServices.Ammo[ammoIndex] (exact CS2 grenade carry count: 0, 1, or 2)
-        var byAmmo = 0;
-        if (ammoIndex >= 0 && ammoIndex < ws.Ammo.Length)
+        CCSWeaponBase? found = null;
+        foreach (var h in ws.MyWeapons)
         {
-            byAmmo = ws.Ammo[ammoIndex];
+            if (h.Value is { IsValid: true } w &&
+                string.Equals(w.DesignerName, designerName, StringComparison.OrdinalIgnoreCase))
+            {
+                found = w.As<CCSWeaponBase>();
+                break;
+            }
         }
 
-        // Secondary check: weapon entity presence
-        var byEntity = HasWeapon(player, designerName) ? 1 : 0;
-        return Math.Max(byAmmo, byEntity);
+        if (found == null) return 0;
+
+        // Read exact CS2 engine ammo index dynamically from weapon VData (never hardcoded!)
+        int ammoType = (int)(found.VData?.PrimaryAmmoType ?? -1);
+        int byAmmo = (ammoType >= 0 && ammoType < ws.Ammo.Length) ? ws.Ammo[ammoType] : 0;
+        return Math.Max(1, byAmmo);
     }
 
     private static void GiveGrenade(CCSPlayerController player, string designerName)
@@ -1569,10 +1673,10 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         player.GiveNamedItem(designerName);
     }
 
-    private static void EnsureGrenadeCount(CCSPlayerController player, string designerName, int ammoIndex, int targetCount)
+    private static void EnsureGrenadeCount(CCSPlayerController player, string designerName, int targetCount)
     {
         if (targetCount <= 0) return;
-        var current = GetGrenadeCount(player, designerName, ammoIndex);
+        var current = GetGrenadeCount(player, designerName);
         for (var i = current; i < targetCount; i++)
         {
             GiveGrenade(player, designerName);

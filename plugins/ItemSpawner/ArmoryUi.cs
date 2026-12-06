@@ -20,46 +20,46 @@ public sealed partial class ItemSpawner
 
     private static readonly ArmoryItemDef[] ArmoryCatalog =
     {
-        // Rifles & Snipers
-        new("galilar", "Galil AR", "weapon_galilar", "primary", 1800, 35, 100),
-        new("famas", "FAMAS", "weapon_famas", "primary", 2050, 25, 100),
-        new("ak47", "AK-47", "weapon_ak47", "primary", 2700, 30, 150),
-        new("m4a1", "M4A4", "weapon_m4a1", "primary", 3100, 30, 150),
-        new("m4a1_silencer", "M4A1-S", "weapon_m4a1_silencer", "primary", 2900, 20, 150),
-        new("sg556", "SG 553", "weapon_sg556", "primary", 3000, 30, 150),
-        new("aug", "AUG", "weapon_aug", "primary", 3300, 30, 150),
-        new("ssg08", "SSG 08", "weapon_ssg08", "primary", 1700, 10, 100),
-        new("awp", "AWP", "weapon_awp", "primary", 4750, 5, 250),
-        new("g3sg1", "G3SG1", "weapon_g3sg1", "primary", 5000, 20, 250),
-        new("scar20", "SCAR-20", "weapon_scar20", "primary", 5000, 20, 250),
+        // Rifles & Snipers — Official DF base gun price (100:1 × 5), Mag = mag_size × avg(Purple,Gold)/100 (Red Q6 for AWP/G3SG1/SCAR-20)
+        new("galilar", "Galil AR", "weapon_galilar", "primary", 1530, 35, 318),
+        new("famas", "FAMAS", "weapon_famas", "primary", 1555, 25, 228),
+        new("ak47", "AK-47", "weapon_ak47", "primary", 3005, 30, 300),
+        new("m4a1", "M4A4", "weapon_m4a1", "primary", 3095, 30, 273),
+        new("m4a1_silencer", "M4A1-S", "weapon_m4a1_silencer", "primary", 3095, 20, 182),
+        new("sg556", "SG 553", "weapon_sg556", "primary", 1560, 30, 273),
+        new("aug", "AUG", "weapon_aug", "primary", 3055, 30, 273),
+        new("ssg08", "SSG 08", "weapon_ssg08", "primary", 3000, 10, 137),
+        new("awp", "AWP", "weapon_awp", "primary", 7420, 5, 1777),
+        new("g3sg1", "G3SG1", "weapon_g3sg1", "primary", 2700, 20, 1395),
+        new("scar20", "SCAR-20", "weapon_scar20", "primary", 5205, 20, 1395),
         // SMGs, Shotguns & Heavy
-        new("mac10", "MAC-10", "weapon_mac10", "primary", 1050, 30, 50),
-        new("mp9", "MP9", "weapon_mp9", "primary", 1250, 30, 60),
-        new("mp7", "MP7", "weapon_mp7", "primary", 1500, 30, 75),
-        new("mp5sd", "MP5-SD", "weapon_mp5sd", "primary", 1500, 30, 75),
-        new("ump45", "UMP-45", "weapon_ump45", "primary", 1200, 25, 60),
-        new("p90", "P90", "weapon_p90", "primary", 2350, 50, 120),
-        new("bizon", "PP-Bizon", "weapon_bizon", "primary", 1400, 64, 70),
-        new("nova", "Nova", "weapon_nova", "primary", 1050, 8, 50),
-        new("xm1014", "XM1014", "weapon_xm1014", "primary", 2000, 7, 100),
-        new("mag7", "MAG-7", "weapon_mag7", "primary", 1300, 5, 65),
-        new("sawedoff", "Sawed-Off", "weapon_sawedoff", "primary", 1100, 7, 55),
-        new("negev", "Negev", "weapon_negev", "primary", 1700, 150, 100),
-        new("m249", "M249", "weapon_m249", "primary", 5200, 100, 250),
+        new("mac10", "MAC-10", "weapon_mac10", "primary", 500, 30, 309),
+        new("mp9", "MP9", "weapon_mp9", "primary", 1520, 30, 275),
+        new("mp7", "MP7", "weapon_mp7", "primary", 5215, 30, 248),
+        new("mp5sd", "MP5-SD", "weapon_mp5sd", "primary", 1535, 30, 275),
+        new("ump45", "UMP-45", "weapon_ump45", "primary", 1525, 25, 257),
+        new("p90", "P90", "weapon_p90", "primary", 3050, 50, 458),
+        new("bizon", "PP-Bizon", "weapon_bizon", "primary", 505, 64, 586),
+        new("nova", "Nova", "weapon_nova", "primary", 200, 8, 64),
+        new("xm1014", "XM1014", "weapon_xm1014", "primary", 1065, 7, 56),
+        new("mag7", "MAG-7", "weapon_mag7", "primary", 1275, 5, 40),
+        new("sawedoff", "Sawed-Off", "weapon_sawedoff", "primary", 1275, 7, 56),
+        new("negev", "Negev", "weapon_negev", "primary", 5340, 150, 1365),
+        new("m249", "M249", "weapon_m249", "primary", 3045, 100, 910),
         // Pistols
-        new("glock", "Glock-18", "weapon_glock", "pistol", 200, 20, 25),
-        new("usp_silencer", "USP-S", "weapon_usp_silencer", "pistol", 200, 12, 25),
-        new("hkp2000", "P2000", "weapon_hkp2000", "pistol", 200, 13, 25),
-        new("p250", "P250", "weapon_p250", "pistol", 300, 13, 30),
-        new("fiveseven", "Five-SeveN", "weapon_fiveseven", "pistol", 500, 20, 40),
-        new("tec9", "Tec-9", "weapon_tec9", "pistol", 500, 18, 40),
-        new("cz75a", "CZ75-Auto", "weapon_cz75a", "pistol", 500, 12, 40),
-        new("deagle", "Desert Eagle", "weapon_deagle", "pistol", 700, 7, 100),
-        new("elite", "Dual Berettas", "weapon_elite", "pistol", 300, 30, 35),
-        new("revolver", "R8 Revolver", "weapon_revolver", "pistol", 600, 8, 80),
-        // CS2 Armor
-        new("kevlar", "Kevlar Vest", "item_kevlar", "armor", 650, 0, 0),
-        new("armor_helmet", "Kevlar + Helmet", "item_assaultsuit", "armor", 1000, 0, 0),
+        new("glock", "Glock-18", "weapon_glock", "pistol", 670, 20, 183),
+        new("usp_silencer", "USP-S", "weapon_usp_silencer", "pistol", 200, 12, 110),
+        new("hkp2000", "P2000", "weapon_hkp2000", "pistol", 200, 13, 119),
+        new("p250", "P250", "weapon_p250", "pistol", 200, 13, 119),
+        new("fiveseven", "Five-SeveN", "weapon_fiveseven", "pistol", 545, 20, 183),
+        new("tec9", "Tec-9", "weapon_tec9", "pistol", 545, 18, 165),
+        new("cz75a", "CZ75-Auto", "weapon_cz75a", "pistol", 545, 12, 110),
+        new("deagle", "Desert Eagle", "weapon_deagle", "pistol", 610, 7, 83),
+        new("elite", "Dual Berettas", "weapon_elite", "pistol", 610, 30, 275),
+        new("revolver", "R8 Revolver", "weapon_revolver", "pistol", 485, 8, 69),
+        // CS2 Armor (Official DF Q4 Vest + D6 Helmet at 100:1)
+        new("kevlar", "Kevlar Vest", "item_kevlar", "armor", 545, 0, 0),
+        new("armor_helmet", "Kevlar + Helmet", "item_assaultsuit", "armor", 920, 0, 0),
     };
 
     private static readonly Dictionary<string, ArmoryItemDef> ArmoryById =
@@ -70,7 +70,7 @@ public sealed partial class ItemSpawner
         "glock", "usp_silencer", "hkp2000", "p250", "fiveseven", "tec9",
     };
 
-    private const int MediShotUnitPrice = 400;
+    private const int MediShotUnitPrice = 180;
     private const int DefaultSsgStartBalance = 16000;
 
     private sealed class ArmoryCart

@@ -41,7 +41,7 @@ public sealed class DeltaOpsConfig : BasePluginConfig
     public float StingerSmokeLineCooldownSeconds { get; set; } = 60.0f;
 
     [JsonPropertyName("StingerLongSmokeClouds")]
-    public int StingerLongSmokeClouds { get; set; } = 5;
+    public int StingerLongSmokeClouds { get; set; } = 8;
 
     [JsonPropertyName("StingerLongSmokeSpacing")]
     public float StingerLongSmokeSpacing { get; set; } = 160.0f;
@@ -50,7 +50,7 @@ public sealed class DeltaOpsConfig : BasePluginConfig
     public float StingerLongSmokeStartDistance { get; set; } = 120.0f;
 
     [JsonPropertyName("StingerLongSmokeRange")]
-    public float StingerLongSmokeRange { get; set; } = 860.0f;
+    public float StingerLongSmokeRange { get; set; } = 1360.0f;
 
     [JsonPropertyName("StingerHealAmount")]
     public int StingerHealAmount { get; set; } = 60;

@@ -68,7 +68,19 @@ public sealed partial class ItemSpawner
         public string StatusMessage = "Searching container slots...";
     }
 
+    private sealed class SpaceportContainerSpawnDef
+    {
+        [JsonPropertyName("id")] public string Id { get; set; } = "";
+        [JsonPropertyName("x")] public float X { get; set; }
+        [JsonPropertyName("y")] public float Y { get; set; }
+        [JsonPropertyName("z")] public float Z { get; set; }
+        [JsonPropertyName("pitch")] public float Pitch { get; set; }
+        [JsonPropertyName("yaw")] public float Yaw { get; set; }
+        [JsonPropertyName("roll")] public float Roll { get; set; }
+    }
+
     private readonly Dictionary<string, ContainerTypeDef> containerDefs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<SpaceportContainerSpawnDef> spaceportContainerSpawns = new();
     private readonly List<WorldContainerInstance> worldContainers = new();
     private readonly Dictionary<int, ContainerSearchSession> containerSessions = new(); // playerSlot -> session
     private readonly Dictionary<int, HudDiffCache> containerHudCaches = new();
@@ -138,6 +150,15 @@ public sealed partial class ItemSpawner
                 }
             }
             Log($"CONTAINERS_DEFS loaded count={containerDefs.Count}");
+
+            spaceportContainerSpawns.Clear();
+            string spPath = Path.Combine(CatalogDirectory, "spaceport_containers.json");
+            if (File.Exists(spPath))
+            {
+                var spList = JsonSerializer.Deserialize<List<SpaceportContainerSpawnDef>>(File.ReadAllText(spPath));
+                if (spList != null) spaceportContainerSpawns.AddRange(spList);
+                Log($"SPACEPORT_CONTAINER_SPAWNS loaded count={spaceportContainerSpawns.Count}");
+            }
         }
         catch (Exception ex)
         {
@@ -265,49 +286,37 @@ public sealed partial class ItemSpawner
         if (containerSpawnInProgress) return;
 
         ClearWorldContainers();
-        Random rng = new();
-        var candidates = new List<(ContainerTypeDef Def, float X, float Y, float Z, int Priority)>();
-        var placedCoords = new List<(float X, float Y, float Z)>();
+        Queue<(ContainerTypeDef Def, float X, float Y, float Z, float Pitch, float Yaw, float Roll)> queue = new();
 
-        bool TooClose(float x, float y, float z)
+        if (spaceportContainerSpawns.Count > 0)
         {
-            foreach (var p in placedCoords)
+            // Spawn ALL exact Spaceport container positions & rotations (static baked props were stripped from the VMAP!)
+            foreach (var sp in spaceportContainerSpawns)
             {
-                float dx = p.X - x, dy = p.Y - y, dz = p.Z - z;
-                if (dx * dx + dy * dy + dz * dz < 42f * 42f) return true;
+                if (sp.Z < -400f || sp.Z > 2000f) continue;
+                if (IsPointInsideBrokenBridgeGap(sp.X, sp.Y, sp.Z)) continue;
+                if (!containerDefs.TryGetValue(sp.Id, out var def))
+                    def = containerDefs.Values.First();
+                queue.Enqueue((def, sp.X, sp.Y, sp.Z, sp.Pitch, sp.Yaw, sp.Roll));
             }
-            return false;
         }
-
-        void Consider(LootPointDef pt, string fallbackLabel)
+        else
         {
-            if (pt.Z < -400f || pt.Z > 2000f) return;
-            if (IsPointInsideBrokenBridgeGap(pt.X, pt.Y, pt.Z)) return;
-            if (TooClose(pt.X, pt.Y, pt.Z)) return;
-            string cid = MapSpaceportLabelToContainerId(string.IsNullOrWhiteSpace(pt.Label) ? fallbackLabel : pt.Label, rng);
-            if (!containerDefs.TryGetValue(cid, out var def))
-                def = containerDefs.Values.First();
-            int prio = def.Tier switch { "T0" => 0, "T1" => 1, "T2" => 2, "T3" => 3, _ => 4 };
-            candidates.Add((def, pt.X, pt.Y, pt.Z, prio));
-            placedCoords.Add((pt.X, pt.Y, pt.Z));
+            // Fallback if spaceport_containers.json is unavailable
+            Random rng = new();
+            foreach (var pt in lootSafePoints.Concat(lootGeneralPoints))
+            {
+                if (pt.Z < -400f || pt.Z > 2000f) continue;
+                if (IsPointInsideBrokenBridgeGap(pt.X, pt.Y, pt.Z)) continue;
+                string cid = MapSpaceportLabelToContainerId(pt.Label, rng);
+                if (!containerDefs.TryGetValue(cid, out var def))
+                    def = containerDefs.Values.First();
+                queue.Enqueue((def, pt.X, pt.Y, pt.Z + Math.Max(0f, def.ZOffset), 0f, 0f, 0f));
+                if (queue.Count >= 140) break;
+            }
         }
 
-        // Priority 1: All Spaceport Safes (T0)
-        foreach (var pt in lootSafePoints) Consider(pt, "c_safe");
-        // Priority 2: All 295 authentic Spaceport container locations
-        foreach (var pt in lootGeneralPoints) Consider(pt, pt.Label);
-
-        // Keep 100% of T0 & T1 containers, then randomly sample T2-T4 up to 140 total animated containers
-        const int maxSpaceportContainers = 140;
-        var chosen = candidates
-            .OrderBy(c => c.Priority <= 1 ? c.Priority : 2)
-            .ThenBy(_ => rng.Next())
-            .Take(maxSpaceportContainers)
-            .ToList();
-
-        Queue<(ContainerTypeDef Def, float X, float Y, float Z)> queue = new();
-        foreach (var c in chosen) queue.Enqueue((c.Def, c.X, c.Y, c.Z));
-
+        int totalQueued = queue.Count;
         containerSpawnInProgress = true;
         int curMatch = raidMatchId;
         int spawned = 0;
@@ -320,24 +329,22 @@ public sealed partial class ItemSpawner
                 return;
             }
             int n = 0;
-            while (n < 4 && queue.Count > 0)
+            while (n < 6 && queue.Count > 0)
             {
                 var item = queue.Dequeue();
-                float z = item.Z + 1f + Math.Max(0f, item.Def.ZOffset);
-                float yaw = (float)(rng.Next(0, 4) * 90);
-                if (SpawnWorldContainer(item.Def, new Vector(item.X, item.Y, z), new QAngle(0f, yaw, 0f)) != null)
+                if (SpawnWorldContainer(item.Def, new Vector(item.X, item.Y, item.Z), new QAngle(item.Pitch, item.Yaw, item.Roll)) != null)
                     spawned++;
                 n++;
             }
             if (queue.Count > 0)
             {
-                AddTimer(0.12f, SpawnNextBatch);
+                AddTimer(0.08f, SpawnNextBatch);
             }
             else
             {
                 containerSpawnInProgress = false;
                 RefreshTransmitSplitCache();
-                Log($"SPACEPORT_CONTAINERS_SPAWNED count={spawned} totalCandidates={candidates.Count} map={Server.MapName}");
+                Log($"SPACEPORT_CONTAINERS_SPAWNED count={spawned} totalQueued={totalQueued} map={Server.MapName}");
             }
         }
 
