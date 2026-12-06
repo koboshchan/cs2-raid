@@ -5,6 +5,7 @@ using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Entities.Constants;
+using CounterStrikeSharp.API.Modules.Memory;
 using CounterStrikeSharp.API.Modules.Utils;
 
 public sealed partial class ItemSpawner
@@ -72,6 +73,8 @@ public sealed partial class ItemSpawner
 
     private const int MediShotUnitPrice = 180;
     private const int DefaultSsgStartBalance = 16000;
+    private const int ArmoryMaxBuyMags = 8;
+    private const int PhysicalMaxReserveMags = 9;
 
     private sealed class ArmoryCart
     {
@@ -513,11 +516,11 @@ public sealed partial class ItemSpawner
         switch (id)
         {
             case "sup_p1_m": cart.Pri1Mags = Math.Max(0, cart.Pri1Mags - 1); break;
-            case "sup_p1_p": cart.Pri1Mags = Math.Min(8, cart.Pri1Mags + 1); break;
+            case "sup_p1_p": cart.Pri1Mags = Math.Min(ArmoryMaxBuyMags, cart.Pri1Mags + 1); break;
             case "sup_p2_m": cart.Pri2Mags = Math.Max(0, cart.Pri2Mags - 1); break;
-            case "sup_p2_p": cart.Pri2Mags = Math.Min(8, cart.Pri2Mags + 1); break;
+            case "sup_p2_p": cart.Pri2Mags = Math.Min(ArmoryMaxBuyMags, cart.Pri2Mags + 1); break;
             case "sup_ps_m": cart.SidearmMags = Math.Max(0, cart.SidearmMags - 1); break;
-            case "sup_ps_p": cart.SidearmMags = Math.Min(8, cart.SidearmMags + 1); break;
+            case "sup_ps_p": cart.SidearmMags = Math.Min(ArmoryMaxBuyMags, cart.SidearmMags + 1); break;
             case "sup_med_m": cart.MediShots = Math.Max(0, cart.MediShots - 1); break;
             case "sup_med_p": cart.MediShots = Math.Min(6, cart.MediShots + 1); break;
             case "act_clear":
@@ -532,11 +535,11 @@ public sealed partial class ItemSpawner
                 cart.Message = "Cart cleared.";
                 break;
             case "act_maxammo":
-                if (cart.Primary1 != null) cart.Pri1Mags = 6;
-                if (cart.Primary2 != null) cart.Pri2Mags = 6;
-                if (cart.Sidearm != null) cart.SidearmMags = 5;
+                if (cart.Primary1 != null) cart.Pri1Mags = ArmoryMaxBuyMags;
+                if (cart.Primary2 != null) cart.Pri2Mags = ArmoryMaxBuyMags;
+                if (cart.Sidearm != null) cart.SidearmMags = ArmoryMaxBuyMags;
                 cart.MediShots = 4;
-                cart.Message = "Maxed spare magazines & 4 MediShots.";
+                cart.Message = $"Maxed spare magazines ({ArmoryMaxBuyMags}) & 4 MediShots.";
                 break;
             case "act_rebuy":
                 if (lastConfirmedCarts.TryGetValue(player.SteamID, out ArmoryCart? prev))
@@ -703,31 +706,44 @@ public sealed partial class ItemSpawner
             }
         }
 
-        // Deliver Weapons + Reserve Magazines (CS2 reserve counter is magazine count directly)
+        // Deliver Weapons + Reserve Magazines (physical cap = 9 mags, Armory buy cap = 8 mags)
         void DeliverWeapon(string? wid, int spareMags)
         {
             if (wid == null || !ArmoryById.TryGetValue(wid, out var def)) return;
             try
             {
                 player.GiveNamedItem(def.DesignerName);
-                int targetReserveMags = Math.Max(0, spareMags);
-                AddTimer(0.10f, () =>
+                int boughtMags = Math.Clamp(spareMags, 0, ArmoryMaxBuyMags);
+                void ApplyWeaponReserve()
                 {
                     if (!player.IsValid || !player.PawnIsAlive) return;
                     CPlayer_WeaponServices? ws = player.PlayerPawn.Value?.WeaponServices;
                     if (ws == null) return;
+                    CCSWeaponBase? best = null;
                     foreach (CHandle<CBasePlayerWeapon> h in ws.MyWeapons)
                     {
                         if (!h.IsValid || h.Value == null || !h.Value.IsValid) continue;
                         if (string.Equals(h.Value.DesignerName, def.DesignerName, StringComparison.OrdinalIgnoreCase))
                         {
-                            CCSWeaponBase w = h.Value.As<CCSWeaponBase>();
-                            w.ReserveAmmo[0] = targetReserveMags;
-                            Utilities.SetStateChanged(w, "CBasePlayerWeapon", "m_pReserveAmmo");
-                            break;
+                            CCSWeaponBase candidate = h.Value.As<CCSWeaponBase>();
+                            if (best == null || candidate.Index > best.Index) best = candidate;
                         }
                     }
-                });
+                    if (best != null)
+                    {
+                        EnsureWeaponPhysicalMagLimit(best);
+                        CCSWeaponBaseVData? vdata = best.VData;
+                        bool asClips = vdata?.ReserveAmmoAsClips ?? true;
+                        int maxClip = Math.Max(1, vdata?.MaxClip1 > 0 ? vdata.MaxClip1 : def.MagSize);
+                        int physicalCap = asClips ? PhysicalMaxReserveMags : PhysicalMaxReserveMags * maxClip;
+                        int targetReserve = Math.Clamp(asClips ? boughtMags : boughtMags * maxClip, 0, physicalCap);
+                        best.ReserveAmmo[0] = targetReserve;
+                        Utilities.SetStateChanged(best, "CBasePlayerWeapon", "m_pReserveAmmo");
+                        Log($"SHOP_WEAPON_AMMO steam={player.SteamID} weapon={def.DesignerName} boughtMags={boughtMags} asClips={asClips} maxClip={maxClip} vdataMax={vdata?.PrimaryReserveAmmoMax} setReserve={best.ReserveAmmo[0]}");
+                    }
+                }
+                Server.NextFrame(ApplyWeaponReserve);
+                AddTimer(0.15f, ApplyWeaponReserve);
             }
             catch (Exception ex)
             {
@@ -889,5 +905,67 @@ public sealed partial class ItemSpawner
         SetText("sup_med_sub", $"POCKETS/BELT [X]  •  ${MediShotUnitPrice}/each");
         SetText("sup_med_qty", $"{cart.MediShots} QTY");
         SetText("sup_med_tot", $"${cart.MediShots * MediShotUnitPrice:N0}");
+    }
+
+    private void OnWeaponEntitySpawned(CEntityInstance entity)
+    {
+        if (entity == null || !entity.IsValid) return;
+        string dn = entity.DesignerName ?? "";
+        if (!dn.StartsWith("weapon_", StringComparison.OrdinalIgnoreCase)) return;
+
+        Server.NextFrame(() =>
+        {
+            if (entity == null || !entity.IsValid) return;
+            try
+            {
+                CCSWeaponBase w = entity.As<CCSWeaponBase>();
+                EnsureWeaponPhysicalMagLimit(w);
+            }
+            catch { }
+        });
+    }
+
+    private static void EnsureWeaponPhysicalMagLimit(CCSWeaponBase w)
+    {
+        if (w == null || !w.IsValid) return;
+        CCSWeaponBaseVData? vdata = w.VData;
+        if (vdata == null || vdata.MaxClip1 <= 0 || vdata.PrimaryReserveAmmoMax <= 0) return;
+
+        // Clip-based guns (m_bReserveAmmoAsClips == true): PrimaryReserveAmmoMax is in magazines -> 9.
+        // Tube-fed shotguns (Nova/XM1014/Sawed-Off, m_bReserveAmmoAsClips == false): shells -> 9 * MaxClip1.
+        int physicalCap = vdata.ReserveAmmoAsClips
+            ? PhysicalMaxReserveMags
+            : PhysicalMaxReserveMags * vdata.MaxClip1;
+
+        if (vdata.PrimaryReserveAmmoMax != physicalCap)
+        {
+            vdata.PrimaryReserveAmmoMax = physicalCap;
+        }
+        if (w.ReserveAmmo[0] > physicalCap)
+        {
+            w.ReserveAmmo[0] = physicalCap;
+            Utilities.SetStateChanged(w, "CBasePlayerWeapon", "m_pReserveAmmo");
+        }
+    }
+
+    private void CmdCheckAmmo(CCSPlayerController? caller, CommandInfo info)
+    {
+        int found = 0;
+        foreach (CCSPlayerController p in Utilities.GetPlayers())
+        {
+            if (p == null || !p.IsValid || p.IsHLTV || !p.PawnIsAlive) continue;
+            CPlayer_WeaponServices? ws = p.PlayerPawn.Value?.WeaponServices;
+            if (ws == null) continue;
+            foreach (CHandle<CBasePlayerWeapon> h in ws.MyWeapons)
+            {
+                if (!h.IsValid || h.Value == null || !h.Value.IsValid) continue;
+                CCSWeaponBase w = h.Value.As<CCSWeaponBase>();
+                CCSWeaponBaseVData? vd = w.VData;
+                if (vd == null || vd.MaxClip1 <= 0) continue;
+                info.ReplyToCommand($"[Ammo] {p.PlayerName}: {w.DesignerName} clip={w.Clip1}/{vd.MaxClip1} reserve={w.ReserveAmmo[0]}/{vd.PrimaryReserveAmmoMax} asClips={vd.ReserveAmmoAsClips}");
+                found++;
+            }
+        }
+        if (found == 0) info.ReplyToCommand("[Ammo] No alive players with guns.");
     }
 }
