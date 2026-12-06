@@ -564,6 +564,7 @@ public sealed partial class ItemSpawner
                 try { EnsureArmoryHud(out _); } catch { }
                 try { EnsureLobbyHud(out _); } catch { }
                 try { EnsureExtractHud(out _); } catch { }
+                try { EnsureContainerHud(out _); } catch { }
                 RollAndSpawnBridgeState("round_reset");
 
                 foreach (CCSPlayerController p in GetHumanPlayers())
@@ -1385,6 +1386,9 @@ public sealed partial class ItemSpawner
     {
         ResetWorldState();
         DestroyActiveLevers();
+        ClearWorldContainers();
+        containerSpawnInProgress = false;
+        CloseAllContainerUis(destroyHud: true);
         CloseAllInventoryUis(destroyHud: true);
         CloseAllArmoryUis(destroyHud: true);
         CloseAllLobbyUis(destroyHud: true);
@@ -1438,6 +1442,7 @@ public sealed partial class ItemSpawner
             try { EnsureArmoryHud(out _); } catch { }
             try { EnsureLobbyHud(out _); } catch { }
             try { EnsureExtractHud(out _); } catch { }
+            try { EnsureContainerHud(out _); } catch { }
             RollAndSpawnBridgeState("reset_fallback");
             foreach (CCSPlayerController p in GetHumanPlayers())
             {

@@ -18,7 +18,7 @@ using CounterStrikeSharp.API.Modules.Utils;
 public sealed partial class ItemSpawner : BasePlugin
 {
     public override string ModuleName => "ItemSpawner";
-    public override string ModuleVersion => "1.5.2-df-economy-exact-containers";
+    public override string ModuleVersion => "1.5.3-clean-map-reset";
     public override string ModuleAuthor => "koboshchan";
     private bool pluginUnloaded;
 
