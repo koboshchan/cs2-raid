@@ -18,7 +18,7 @@ using CounterStrikeSharp.API.Modules.Utils;
 public sealed partial class ItemSpawner : BasePlugin
 {
     public override string ModuleName => "ItemSpawner";
-    public override string ModuleVersion => "1.7.2-ammo-stack-split";
+    public override string ModuleVersion => "1.7.3-exact-clip-reload";
     public override string ModuleAuthor => "koboshchan";
     private bool pluginUnloaded;
 
@@ -1000,11 +1000,8 @@ public sealed partial class ItemSpawner : BasePlugin
         {
             PollAllPlayerMediShotUsage();
         }
-        // Poll caliber-linked ammo reloads every 4 ticks (~0.06s)
-        if ((Server.TickCount % 4) == 0)
-        {
-            PollAllPlayerAmmoUsage();
-        }
+        // Poll caliber-linked ammo reloads every tick so exact prevClip -> newClip transitions are caught with zero lag
+        PollAllPlayerAmmoUsage();
 
         foreach (CCSPlayerController player in Utilities.GetPlayers())
         {

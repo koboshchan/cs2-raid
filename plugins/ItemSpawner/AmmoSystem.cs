@@ -238,6 +238,7 @@ public sealed partial class ItemSpawner
                 LoadedTier = defaultTier,
                 SelectedReserveTier = defaultTier,
                 LastSyncedReserve = Math.Max(0, w.ReserveAmmo[0]),
+                LastClip1 = Math.Max(0, w.Clip1),
             };
             weaponAmmoStates[raw] = st;
         }
@@ -246,6 +247,7 @@ public sealed partial class ItemSpawner
             AmmoTier applied = cal.SingleStandardTier ? AmmoTier.Lv6 : initialTier.Value;
             st.LoadedTier = applied;
             st.SelectedReserveTier = applied;
+            st.LastClip1 = Math.Max(0, w.Clip1);
         }
         return st;
     }
@@ -315,13 +317,18 @@ public sealed partial class ItemSpawner
                 }
             }
 
-            int clamped = Math.Clamp(avail, 0, 999);
-            if (w.ReserveAmmo[0] != clamped)
+            int maxClip = Math.Max(1, (w.VData != null && w.VData.MaxClip1 > 0) ? w.VData.MaxClip1 : Math.Max(1, def.MagSize));
+            bool asClips = w.VData?.ReserveAmmoAsClips ?? false;
+            int desiredReserve = asClips
+                ? (avail <= 0 ? 0 : Math.Clamp((avail + maxClip - 1) / maxClip, 0, 999))
+                : Math.Clamp(avail, 0, 999);
+
+            if (w.ReserveAmmo[0] != desiredReserve)
             {
-                w.ReserveAmmo[0] = clamped;
+                w.ReserveAmmo[0] = desiredReserve;
                 Utilities.SetStateChanged(w, "CBasePlayerWeapon", "m_pReserveAmmo");
             }
-            st.LastSyncedReserve = clamped;
+            st.LastSyncedReserve = desiredReserve;
             st.LastClip1 = Math.Max(0, w.Clip1);
         }
     }
@@ -352,16 +359,39 @@ public sealed partial class ItemSpawner
                 EnsureWeaponPhysicalMagLimit(w);
                 WeaponAmmoState st = GetOrCreateWeaponAmmoState(w, def);
 
+                int maxClip = Math.Max(1, (w.VData != null && w.VData.MaxClip1 > 0) ? w.VData.MaxClip1 : Math.Max(1, def.MagSize));
                 int liveReserve = Math.Max(0, w.ReserveAmmo[0]);
                 int liveClip = Math.Max(0, w.Clip1);
-                if (liveReserve < st.LastSyncedReserve)
+
+                // Reload detected: clip increased OR reserve dropped!
+                // Works accurately for BOTH asClips=true (CS2 deducts 1 clip & fills Clip1 to maxClip)
+                // AND asClips=false (CS2 moves exact rounds from ReserveAmmo into Clip1).
+                if (liveClip > st.LastClip1 || liveReserve < st.LastSyncedReserve)
                 {
-                    int consumed = st.LastSyncedReserve - liveReserve;
-                    AmmoTier tierUsed = cal.SingleStandardTier ? AmmoTier.Lv6 : st.SelectedReserveTier;
-                    int deducted = inv.TryConsumeAmmoRounds(GetAmmoItemId(cal.Id, tierUsed), consumed);
-                    st.LoadedTier = tierUsed;
+                    int gained = Math.Max(0, liveClip - st.LastClip1);
+                    if (gained > 0)
+                    {
+                        AmmoTier tierUsed = cal.SingleStandardTier ? AmmoTier.Lv6 : st.SelectedReserveTier;
+                        string ammoId = GetAmmoItemId(cal.Id, tierUsed);
+                        int availBefore = inv.CountCarriedAmmoRounds(ammoId);
+                        int actualLoaded = Math.Min(gained, availBefore);
+                        int deducted = actualLoaded > 0 ? inv.TryConsumeAmmoRounds(ammoId, actualLoaded) : 0;
+
+                        // If player had fewer bullets in inventory than needed to top off (e.g. 0 in gun + 29 in inv on 30-rd AK),
+                        // clamp Clip1 to exact loaded count (29) so zero phantom rounds are ever created!
+                        int exactClip = Math.Clamp(st.LastClip1 + deducted, 0, maxClip);
+                        if (w.Clip1 != exactClip)
+                        {
+                            w.Clip1 = exactClip;
+                            Utilities.SetStateChanged(w, "CBasePlayerWeapon", "m_iClip1");
+                            liveClip = exactClip;
+                        }
+
+                        if (deducted > 0)
+                            st.LoadedTier = tierUsed;
+                        Log($"AMMO_RELOAD steam={player.SteamID} gun={def.Id} cal={cal.Id} tier={tierUsed} prevClip={st.LastClip1} needed={gained} avail={availBefore} deducted={deducted} newClip={liveClip} remInv={inv.CountCarriedAmmoRounds(ammoId)}");
+                    }
                     anyChanged = true;
-                    Log($"AMMO_RELOAD steam={player.SteamID} gun={def.Id} cal={cal.Id} tier={tierUsed} used={consumed} deducted={deducted}");
                 }
                 else if (liveReserve != st.LastSyncedReserve || (liveClip == 0 && st.LastClip1 > 0))
                 {
@@ -781,6 +811,7 @@ public sealed partial class ItemSpawner
         st.SelectedReserveTier = targetTier;
 
         w.Clip1 = toLoad;
+        st.LastClip1 = toLoad;
         Utilities.SetStateChanged(w, "CBasePlayerWeapon", "m_iClip1");
         SyncPlayerAmmo(player);
 
@@ -924,6 +955,7 @@ public sealed partial class ItemSpawner
                         int maxClip = Math.Max(1, (best.VData != null && best.VData.MaxClip1 > 0) ? best.VData.MaxClip1 : def.MagSize);
                         best.Clip1 = Math.Clamp(savedClip, 0, maxClip);
                         Utilities.SetStateChanged(best, "CBasePlayerWeapon", "m_iClip1");
+                        GetOrCreateWeaponAmmoState(best, def, savedTier).LastClip1 = best.Clip1;
                     }
                 }
                 SyncPlayerAmmo(player);
