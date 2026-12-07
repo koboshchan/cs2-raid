@@ -16,6 +16,8 @@ using CounterStrikeSharp.API.Modules.Commands;
 public sealed partial class ItemSpawner
 {
     private const string SsgBindingsPath = "/debugtest/itemspawner/ssg_bindings.json";
+    private const string LocalSsgBalancesPath = "/debugtest/itemspawner/local_ssg_balances.json";
+    private const int LocalDevStartBalance = 50000;
     private const string DefaultSsgVerificationUri = "https://ssg200x.kjt.lol/link";
     private static readonly string[] SsgRequestedScopes = new[]
     {
@@ -65,7 +67,10 @@ public sealed partial class ItemSpawner
     private static string? SsgApiOrigin => Environment.GetEnvironmentVariable("SSG_API_ORIGIN")?.Trim().TrimEnd('/');
     private static string? SsgClientId => Environment.GetEnvironmentVariable("SSG_CLIENT_ID")?.Trim();
     private static string? SsgAppSecret => Environment.GetEnvironmentVariable("SSG_APP_SECRET")?.Trim();
+    private static bool IsLocalSsgMode =>
+        string.Equals(Environment.GetEnvironmentVariable("RAID_LOCAL_SSG_MODE")?.Trim(), "1", StringComparison.Ordinal);
     private static bool IsSsgLiveConfigured =>
+        !IsLocalSsgMode &&
         !string.IsNullOrEmpty(SsgApiOrigin) &&
         !string.IsNullOrEmpty(SsgClientId) &&
         !string.IsNullOrEmpty(SsgAppSecret);
@@ -93,6 +98,7 @@ public sealed partial class ItemSpawner
 
     private bool IsPlayerSsgLinked(ulong steamId)
     {
+        if (IsLocalSsgMode) return steamId != 0;
         return IsSsgLiveConfigured &&
                TryGetBoundAppUserId(steamId, out _) &&
                ssgLinkStates.TryGetValue(steamId, out var st) &&
@@ -101,8 +107,58 @@ public sealed partial class ItemSpawner
 
     private bool IsPlayerLinkGateOpen(ulong steamId)
     {
+        if (IsLocalSsgMode) return false;
         if (!IsPlayerSsgLinked(steamId)) return true;
         return ssgLinkStates.TryGetValue(steamId, out var st) && st.ModalOpen;
+    }
+
+    private void LoadLocalSsgBalances()
+    {
+        if (!IsLocalSsgMode) return;
+        try
+        {
+            if (!File.Exists(LocalSsgBalancesPath)) return;
+            string txt = File.ReadAllText(LocalSsgBalancesPath);
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, int>>(txt);
+            if (parsed != null)
+            {
+                foreach (var kv in parsed)
+                {
+                    if (ulong.TryParse(kv.Key, out ulong sid))
+                        ssgBalances[sid] = Math.Max(0, kv.Value);
+                }
+            }
+            Log($"LOCAL_SSG loaded count={ssgBalances.Count}");
+        }
+        catch (Exception ex)
+        {
+            Log("LOCAL_SSG load err: " + ex.Message);
+        }
+    }
+
+    private void SaveLocalSsgBalances()
+    {
+        if (!IsLocalSsgMode) return;
+        var snapshot = new Dictionary<string, int>(ssgBalances.Count);
+        foreach (var kv in ssgBalances)
+            snapshot[kv.Key.ToString()] = kv.Value;
+
+        string json = JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true });
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(LocalSsgBalancesPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                string tmp = LocalSsgBalancesPath + ".tmp";
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, LocalSsgBalancesPath, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                Log("LOCAL_SSG save err: " + ex.Message);
+            }
+        });
     }
 
     private void LoadSsgBindings()
@@ -215,6 +271,23 @@ public sealed partial class ItemSpawner
         if (!player.IsValid || player.IsBot || player.SteamID == 0) return;
         ulong steamId = player.SteamID;
         SsgLinkUiState st = GetSsgLinkState(steamId);
+        if (IsLocalSsgMode)
+        {
+            if (!ssgBalances.TryGetValue(steamId, out int existing) || existing < 0)
+            {
+                ssgBalances[steamId] = LocalDevStartBalance;
+                SaveLocalSsgBalances();
+            }
+            st.IsLiveLinked = true;
+            st.IsLocalOnboarded = true;
+            st.CheckingBalance = false;
+            st.ModalOpen = false;
+            st.StatusText = "LOCAL DEV WALLET";
+            st.Subtitle = "Dev server local SSG wallet active (use !devmoney <amount> to adjust).";
+            st.FootNote = "";
+            return;
+        }
+
         if (!ssgBalances.ContainsKey(steamId))
             ssgBalances[steamId] = 0;
 
@@ -363,6 +436,17 @@ public sealed partial class ItemSpawner
         if (!player.IsValid || player.IsBot || player.SteamID == 0) return;
         ulong steamId = player.SteamID;
         int userId = player.UserId ?? -1;
+        if (IsLocalSsgMode)
+        {
+            if (!ssgBalances.ContainsKey(steamId))
+            {
+                ssgBalances[steamId] = LocalDevStartBalance;
+                SaveLocalSsgBalances();
+            }
+            RefreshOpenLobbyAndShopForSteam(steamId);
+            return;
+        }
+
         if (!ssgBalances.ContainsKey(steamId))
             ssgBalances[steamId] = 0;
 
@@ -588,6 +672,17 @@ public sealed partial class ItemSpawner
     private bool TryDebitSsgDirect(ulong steamId, int dollars, string reason, string idempotencyKey)
     {
         if (dollars <= 0) return true;
+        if (IsLocalSsgMode)
+        {
+            if (!ssgBalances.ContainsKey(steamId)) ssgBalances[steamId] = LocalDevStartBalance;
+            int localCur = GetSsgBalance(steamId);
+            if (localCur < dollars) return false;
+            SetSsgBalance(steamId, localCur - dollars);
+            SaveLocalSsgBalances();
+            Log($"SSG_DEBIT mode=local steam={steamId} dollars={dollars} bal={localCur - dollars} reason={reason}");
+            RefreshOpenLobbyAndShopForSteam(steamId);
+            return true;
+        }
         if (!IsSsgLiveConfigured || !IsPlayerSsgLinked(steamId) || !TryGetBoundAppUserId(steamId, out string appUserId))
         {
             Log($"SSG_DEBIT_BLOCKED live={IsSsgLiveConfigured} linked={IsPlayerSsgLinked(steamId)} steam={steamId} dollars={dollars}");
@@ -615,6 +710,16 @@ public sealed partial class ItemSpawner
     private void CreditSsgDirect(ulong steamId, int dollars, string reason, string idempotencyKey)
     {
         if (dollars <= 0) return;
+        if (IsLocalSsgMode)
+        {
+            if (!ssgBalances.ContainsKey(steamId)) ssgBalances[steamId] = LocalDevStartBalance;
+            int localNext = GetSsgBalance(steamId) + dollars;
+            SetSsgBalance(steamId, localNext);
+            SaveLocalSsgBalances();
+            Log($"SSG_CREDIT mode=local steam={steamId} dollars={dollars} bal={localNext} reason={reason}");
+            RefreshOpenLobbyAndShopForSteam(steamId);
+            return;
+        }
         if (!IsSsgLiveConfigured || !IsPlayerSsgLinked(steamId) || !TryGetBoundAppUserId(steamId, out string appUserId))
         {
             Log($"SSG_CREDIT_BLOCKED live={IsSsgLiveConfigured} linked={IsPlayerSsgLinked(steamId)} steam={steamId} dollars={dollars}");
@@ -637,9 +742,11 @@ public sealed partial class ItemSpawner
     private void RegisterSsgWalletCommands()
     {
         LoadSsgBindings();
+        LoadLocalSsgBalances();
         AddCommand("css_bal", "Show your direct SSG balance", CmdShowBalance);
         AddCommand("css_balance", "Show your direct SSG balance", CmdShowBalance);
         AddCommand("css_wallet", "Show your direct SSG balance", CmdShowBalance);
+        AddCommand("css_devmoney", "Set/add local dev SSG balance (dev server only)", CmdDevMoney);
         AddCommand("css_link", "Open the SSG Account Link GUI", (p, _) =>
         {
             if (p != null && p.IsValid && !p.IsBot)
@@ -661,8 +768,31 @@ public sealed partial class ItemSpawner
         }
         RefreshSsgBalanceForPlayer(player);
         int bal = GetSsgBalance(player.SteamID);
-        string mode = IsPlayerSsgLinked(player.SteamID) ? "SSG Live" : (IsSsgLiveConfigured ? "SSG Unlinked" : "SSG Auth Offline");
+        string mode = IsLocalSsgMode
+            ? "Local Dev SSG"
+            : (IsPlayerSsgLinked(player.SteamID) ? "SSG Live" : (IsSsgLiveConfigured ? "SSG Unlinked" : "SSG Auth Offline"));
         player.PrintToChat($"\x04[SSG Wallet]\x01 Balance: \x10${bal:N0}\x01 ({mode})");
+    }
+
+    private void CmdDevMoney(CCSPlayerController? player, CommandInfo cmd)
+    {
+        if (!IsLocalSsgMode)
+        {
+            cmd.ReplyToCommand("Only enabled on dev servers with RAID_LOCAL_SSG_MODE=1.");
+            return;
+        }
+        if (player == null || !player.IsValid || player.IsBot || player.SteamID == 0)
+        {
+            cmd.ReplyToCommand("Human player required.");
+            return;
+        }
+        int amount = 50000;
+        if (cmd.ArgCount >= 2 && int.TryParse(cmd.GetArg(1), out int parsed) && parsed >= 0)
+            amount = Math.Min(parsed, 10_000_000);
+        SetSsgBalance(player.SteamID, amount);
+        SaveLocalSsgBalances();
+        RefreshOpenLobbyAndShopForSteam(player.SteamID);
+        player.PrintToChat($"\x04[Dev SSG Wallet]\x01 Local balance set to \x10${amount:N0}\x01.");
     }
 
     private void BeginSsgLink(CCSPlayerController? player, bool poll, bool silentChat = false)

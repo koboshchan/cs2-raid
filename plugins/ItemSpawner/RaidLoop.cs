@@ -1042,6 +1042,17 @@ public sealed partial class ItemSpawner
                 dmgInfo.Damage = 0f;
                 return HookResult.Handled;
             }
+
+            // Apply Purple (90%) / Gold (110%) ammo damage multiplier to bullet hits (AWP stays 100% normal CS2 AWP damage!)
+            if (attacker != null && attacker.IsValid && !attacker.IsBot &&
+                (dmgInfo.BitsDamageType & DamageTypes_t.DMG_BULLET) != 0)
+            {
+                float mult = GetActiveBulletDamageMultiplier(attacker);
+                if (MathF.Abs(mult - 1.0f) > 0.001f)
+                {
+                    dmgInfo.Damage *= mult;
+                }
+            }
         }
         catch { }
         return HookResult.Continue;
@@ -1169,10 +1180,40 @@ public sealed partial class ItemSpawner
     {
         if (pluginUnloaded || player == null || !player.IsValid || player.IsBot || player.IsHLTV || !player.PawnIsAlive)
             return HookResult.Continue;
-        CBasePlayerWeapon? active = player.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value;
-        if (active != null && active.IsValid && IsBlockedDeathDropWeapon(active.DesignerName ?? ""))
+        CCSPlayerPawn? pawn = player.PlayerPawn.Value;
+        CBasePlayerWeapon? active = pawn?.WeaponServices?.ActiveWeapon.Value;
+        if (active != null && active.IsValid)
         {
-            return HookResult.Handled;
+            string dn = active.DesignerName ?? "";
+            // [G] while holding [X] Enhanced Injector throws 1 real 3D Enhanced Injector (14020000003) prop forward!
+            if (dn.Equals("weapon_healthshot", StringComparison.OrdinalIgnoreCase))
+            {
+                PlayerBlockInventory inv = GetInventory(player);
+                if (pawn != null && pawn.AbsOrigin != null && inv.TryConsumeQuickUseMediShot())
+                {
+                    SyncPlayerMediShots(player);
+                    QAngle eye = pawn.EyeAngles;
+                    double pitch = eye.X * Math.PI / 180.0;
+                    double yaw = eye.Y * Math.PI / 180.0;
+                    float fx = (float)(Math.Cos(pitch) * Math.Cos(yaw));
+                    float fy = (float)(Math.Cos(pitch) * Math.Sin(yaw));
+                    float fz = (float)(-Math.Sin(pitch));
+                    Vector spawnPos = new(
+                        pawn.AbsOrigin.X + pawn.ViewOffset.X + fx * 42f,
+                        pawn.AbsOrigin.Y + pawn.ViewOffset.Y + fy * 42f,
+                        pawn.AbsOrigin.Z + pawn.ViewOffset.Z + fz * 22f - 4f);
+                    Vector vel = new(fx * 175f, fy * 175f, Math.Max(40f, fz * 110f + 55f));
+                    if (TrySpawnWorldItem(PlayerBlockInventory.MediShotSpec, spawnPos, new QAngle(0, (eye.Y + 180f) % 360f, 0), vel, out _))
+                    {
+                        player.PrintToChat($"\x04[Injector]\x01 Dropped {RarityStyle.FormatChatName("Enhanced Injector", 2)} (remaining on [X]: {inv.CountQuickUseMediShots()}).");
+                    }
+                }
+                return HookResult.Handled;
+            }
+            if (IsBlockedDeathDropWeapon(dn))
+            {
+                return HookResult.Handled;
+            }
         }
         return HookResult.Continue;
     }
@@ -1233,6 +1274,7 @@ public sealed partial class ItemSpawner
         CloseInventoryUi(victim);
         CloseArmoryUi(victim);
         CloseContainerSearchUi(victim);
+        CloseAmmoWheel(victim);
 
         CCSPlayerPawn? vPawn = victim.PlayerPawn.Value;
         Vector groundPos = vPawn?.AbsOrigin is { } o

@@ -18,7 +18,7 @@ using CounterStrikeSharp.API.Modules.Utils;
 public sealed partial class ItemSpawner : BasePlugin
 {
     public override string ModuleName => "ItemSpawner";
-    public override string ModuleVersion => "1.6.0-highlights-deploy-debit";
+    public override string ModuleVersion => "1.7.0-ammo-wheel-bag-guns";
     public override string ModuleAuthor => "koboshchan";
     private bool pluginUnloaded;
 
@@ -38,6 +38,7 @@ public sealed partial class ItemSpawner : BasePlugin
         public required ItemSelection Spec;
         public required CBaseModelEntity Anchor;
         public required uint AnchorRaw;
+        public int Quantity = 1;
         public float LastBumpAt = float.NegativeInfinity;
         public bool PickedUp;
     }
@@ -129,13 +130,15 @@ public sealed partial class ItemSpawner : BasePlugin
             CloseAllInventoryUis(destroyHud: true);
             CloseAllArmoryUis(destroyHud: true);
             CloseAllContainerUis(destroyHud: true);
+            CloseAllAmmoWheels(destroyHud: true);
+            weaponAmmoStates.Clear();
             DestroyInvLiteHud();
             lastSyncedHealthshotCount.Clear();
             lastBuyKeyAt.Clear();
             ApplySpaceportRaidCvars();
             OnRaidMapStart();
             OnContainersMapStart();
-            // Pre-spawn invHud + shopHud right after map start (before players join) -> zero Overflow error!
+            // Pre-spawn invHud + shopHud + ammoWheelHud right after map start (before players join) -> zero Overflow error!
             AddTimer(1.5f, () =>
             {
                 try
@@ -156,6 +159,15 @@ public sealed partial class ItemSpawner : BasePlugin
                 {
                     Log("SHOP_PRESPAWN ERR " + ex.Message);
                 }
+                try
+                {
+                    CCSCustomHudLayout aw = EnsureAmmoWheelHud(out bool freshAw);
+                    Log($"AMMO_WHEEL_PRESPAWN idx={aw.Index} fresh={freshAw} map={Server.MapName}");
+                }
+                catch (Exception ex)
+                {
+                    Log("AMMO_WHEEL_PRESPAWN ERR " + ex.Message);
+                }
             });
         });
         RegisterListener<Listeners.OnMapEnd>(() =>
@@ -164,6 +176,8 @@ public sealed partial class ItemSpawner : BasePlugin
             CloseAllInventoryUis(destroyHud: true);
             CloseAllArmoryUis(destroyHud: true);
             CloseAllContainerUis(destroyHud: true);
+            CloseAllAmmoWheels(destroyHud: true);
+            weaponAmmoStates.Clear();
             ClearWorldContainers();
             DestroyInvLiteHud();
             lastSyncedHealthshotCount.Clear();
@@ -178,10 +192,15 @@ public sealed partial class ItemSpawner : BasePlugin
             CloseInventoryForSlot(slot);
             CloseArmoryForSlot(slot);
             CloseContainerForSlot(slot);
+            CloseAmmoWheelForSlot(slot);
+            reloadPressStartedAt.Remove(slot);
+            reloadHoldTriggered.Remove(slot);
             hudCaches.Remove(slot);
             invRenderQueues.Remove(slot);
             shopCaches.Remove(slot);
             shopRenderQueues.Remove(slot);
+            ammoWheelCaches.Remove(slot);
+            ammoWheelRenderQueues.Remove(slot);
             lastSyncedHealthshotCount.Remove(slot);
             lastBuyKeyAt.Remove(slot);
             OnRaidClientDisconnect(slot);
@@ -199,7 +218,11 @@ public sealed partial class ItemSpawner : BasePlugin
             {
                 AddTimer(0.35f, () =>
                 {
-                    if (p.IsValid && p.PawnIsAlive) SyncPlayerMediShots(p);
+                    if (p.IsValid && p.PawnIsAlive)
+                {
+                    SyncPlayerMediShots(p);
+                    SyncPlayerAmmo(p);
+                }
                 });
             }
             return HookResult.Continue;
@@ -227,6 +250,12 @@ public sealed partial class ItemSpawner : BasePlugin
                 if (containerSessions.ContainsKey(player.Slot) || cntCaptured)
                 {
                     CloseContainerSearchUi(player);
+                    handled = true;
+                }
+                bool awCaptured = ammoWheelHud != null && ammoWheelHud.IsValid && NativeAPI.IsInputCaptureEnabled(ammoWheelHud.Handle, player.Handle);
+                if (ammoWheelSessions.ContainsKey(player.Slot) || awCaptured)
+                {
+                    CloseAmmoWheel(player);
                     handled = true;
                 }
                 if (invLiteOpenSlots.Contains(player.Slot))
@@ -282,7 +311,8 @@ public sealed partial class ItemSpawner : BasePlugin
         AddCommand("css_checkammo", "Inspect alive players weapon reserve ammo and physical mag limits", CmdCheckAmmo);
         AddCommand("css_armory", "Open or close the Obsidian Armory & Field Supply", CmdToggleArmory);
         AddCommand("css_shop", "Open or close the Obsidian Armory & Field Supply", CmdToggleArmory);
-        AddCommand("css_med", "Add a MediShot to Pockets/Belt (synced to CS2 [X] key)", CmdGiveMediShot);
+        AddCommand("css_med", "Add an Enhanced Injector to Pockets/Belt (synced to CS2 [X] key)", CmdGiveMediShot);
+        AddCommand("css_ammo", "Give caliber ammo stack: !ammo <caliber> [purple|gold] [qty]", CmdGiveAmmo);
         AddCommand("css_invtest", "Toggle minimal A/B diagnostic Panorama HUD (zero icons, zero dialog vars)", CmdToggleInvLite);
         AddCommand("css_dbgline", "Draw persistent networked debug beam: css_dbgline x1 y1 z1 x2 y2 z2 [r g b width]", CmdDebugLine);
         AddCommand("css_dbgclear", "Clear all persistent debug beams", CmdDebugClear);
@@ -316,6 +346,8 @@ public sealed partial class ItemSpawner : BasePlugin
         CloseAllInventoryUis(destroyHud: true);
         CloseAllArmoryUis(destroyHud: true);
         CloseAllContainerUis(destroyHud: true);
+        CloseAllAmmoWheels(destroyHud: true);
+        weaponAmmoStates.Clear();
         ClearWorldContainers();
         DestroyInvLiteHud();
         lastSyncedHealthshotCount.Clear();
@@ -444,7 +476,14 @@ public sealed partial class ItemSpawner : BasePlugin
             manifest.AddResource("panorama/layout/custom_game/raid_shop.vxml");
             manifest.AddResource("panorama/layout/custom_game/raid_lobby.vxml");
             manifest.AddResource("panorama/layout/custom_game/raid_inv_lite.vxml");
+            manifest.AddResource("panorama/layout/custom_game/raid_ammo_wheel.vxml");
             manifest.AddResource("panorama/layout/custom_game/extracthud.vxml");
+            manifest.AddResource(PlayerBlockInventory.MediShotSpec.Model);
+            manifest.AddResource(PurpleAmmoModel);
+            manifest.AddResource(GoldAmmoModel);
+            registeredModels.Add(PlayerBlockInventory.MediShotSpec.Model);
+            registeredModels.Add(PurpleAmmoModel);
+            registeredModels.Add(GoldAmmoModel);
             manifest.AddResource("lighting/postprocessing/basepostprocess_filmic.vpost");
             manifest.AddResource(ExtractLeverModel);
             PrecacheBridgeModels(manifest);
@@ -495,7 +534,7 @@ public sealed partial class ItemSpawner : BasePlugin
     // 1. REAL 1:1 RUBIKON VPHYSICS ITEM SPAWNING (ZERO WEAPON-SLOT INTERFERENCE)
     // -------------------------------------------------------------------------
 
-    private bool TrySpawnWorldItem(ItemSelection item, Vector origin, QAngle angles, Vector velocity, out string error)
+    private bool TrySpawnWorldItem(ItemSelection item, Vector origin, QAngle angles, Vector velocity, out string error, int quantity = 1)
     {
         error = "";
         if (!resourcesRegistered || !registeredModels.Contains(item.Model))
@@ -539,6 +578,7 @@ public sealed partial class ItemSpawner : BasePlugin
                 Spec = item,
                 Anchor = prop,
                 AnchorRaw = prop.EntityHandle.Raw,
+                Quantity = Math.Max(1, quantity),
             };
             worldItems.Add(loot);
             Log($"SPAWN_PROP id={item.Id} name={item.DisplayName} q={item.Quality} size={item.GridW}x{item.GridH} ent={loot.AnchorRaw} model={item.Model} solid={prop.Collision.SolidType} move={prop.MoveType} cg={prop.Collision.CollisionGroup} pos={origin}");
@@ -950,11 +990,17 @@ public sealed partial class ItemSpawner : BasePlugin
 
         // Tick container progressive search & HUD render queues
         TickContainerSearch();
+        DrainAmmoWheelRenderQueues();
 
         // Poll CS2 native [X] MediShot consumption every 16 ticks (~0.25s)
         if ((Server.TickCount % 16) == 0)
         {
             PollAllPlayerMediShotUsage();
+        }
+        // Poll caliber-linked ammo reloads every 4 ticks (~0.06s)
+        if ((Server.TickCount % 4) == 0)
+        {
+            PollAllPlayerAmmoUsage();
         }
 
         foreach (CCSPlayerController player in Utilities.GetPlayers())
@@ -964,8 +1010,14 @@ public sealed partial class ItemSpawner : BasePlugin
             if (!player.PawnIsAlive || pawn == null || !pawn.IsValid || pawn.AbsOrigin == null)
             {
                 useTracker.Remove(player.Slot);
+                CloseAmmoWheelForSlot(player.Slot);
+                reloadPressStartedAt.Remove(player.Slot);
+                reloadHoldTriggered.Remove(player.Slot);
                 continue;
             }
+
+            // Hold [R] crosshair radial ammo wheel
+            TickAmmoWheelHoldReload(player, pawn, now);
 
             // Smooth player-feet bump push for nearby world loot props
             if (worldItems.Count > 0 && pawn.AbsVelocity != null)
@@ -1114,7 +1166,7 @@ public sealed partial class ItemSpawner : BasePlugin
     private void HandlePickup(CCSPlayerController player, WorldLootItem loot)
     {
         PlayerBlockInventory inv = GetInventory(player);
-        GridItemInstance? placed = inv.TryAutoAdd(loot.Spec);
+        GridItemInstance? placed = inv.TryAutoAdd(loot.Spec, loot.Quantity);
         if (placed == null)
         {
             loot.PickedUp = false;
@@ -1125,6 +1177,8 @@ public sealed partial class ItemSpawner : BasePlugin
         RemoveWorldItem(loot);
         if (PlayerBlockInventory.IsMediShot(placed))
             SyncPlayerMediShots(player);
+        if (PlayerBlockInventory.IsAmmo(placed))
+            SyncPlayerAmmo(player);
 
         string contName = inv.GetContainer(placed.Container).DisplayName;
         player.PrintToChat(
@@ -1285,6 +1339,8 @@ public sealed partial class ItemSpawner : BasePlugin
             }
             return;
         }
+        if (TryHandleAmmoWheelClick(player, layout, id))
+            return;
         if (TryHandleContainerHudClick(player, layout, id))
             return;
         if (TryHandleArmoryHudClick(player, layout, id))
@@ -1339,17 +1395,26 @@ public sealed partial class ItemSpawner : BasePlugin
                     session.StatusMessage = msg;
                     if (moved && PlayerBlockInventory.IsMediShot(sel))
                         SyncPlayerMediShots(player);
+                    if (moved && PlayerBlockInventory.IsAmmo(sel))
+                        SyncPlayerAmmo(player);
                     RenderInventoryUi(invHud, player, session);
                 }
             }
             return;
         }
 
-        // 3. Action buttons (AUTO-PACK, ROTATE [R], SAFE / BAG, DROP ITEM)
+        // 3. Action buttons (AUTO-PACK, STOW HELD GUN, EQUIP GUN, ROTATE [R], SAFE / BAG, DROP ITEM)
         if (id == "act_sort")
         {
             inv.AutoPack(GridContainerKind.Backpack);
             session.StatusMessage = "Auto-packed 6x9 Field Backpack.";
+            RenderInventoryUi(invHud, player, session);
+            return;
+        }
+        if (id == "act_stow_gun")
+        {
+            TryStowHeldGun(player, inv, out string stowMsg);
+            session.StatusMessage = stowMsg;
             RenderInventoryUi(invHud, player, session);
             return;
         }
@@ -1364,18 +1429,28 @@ public sealed partial class ItemSpawner : BasePlugin
                     inv.TryRotate(sel, out string msg);
                     session.StatusMessage = msg;
                 }
+                else if (id == "act_equip_gun")
+                {
+                    if (TryEquipStashedGun(player, inv, sel, out string eqMsg))
+                        session.SelectedItemInstanceId = null;
+                    session.StatusMessage = eqMsg;
+                }
                 else if (id == "act_safe")
                 {
                     bool moved = inv.TryToggleSafeBox(sel, out string msg);
                     session.StatusMessage = msg;
                     if (moved && PlayerBlockInventory.IsMediShot(sel))
                         SyncPlayerMediShots(player);
+                    if (moved && PlayerBlockInventory.IsAmmo(sel))
+                        SyncPlayerAmmo(player);
                 }
                 else if (id == "act_drop")
                 {
                     bool wasMed = PlayerBlockInventory.IsMediShot(sel);
+                    bool wasAmmo = PlayerBlockInventory.IsAmmo(sel);
                     DropInventoryItemToWorld(player, inv, sel, session);
                     if (wasMed) SyncPlayerMediShots(player);
+                    if (wasAmmo) SyncPlayerAmmo(player);
                 }
                 RenderInventoryUi(invHud, player, session);
                 return;
@@ -1385,6 +1460,14 @@ public sealed partial class ItemSpawner : BasePlugin
 
     private void DropInventoryItemToWorld(CCSPlayerController player, PlayerBlockInventory inv, GridItemInstance item, InventoryUiSession session)
     {
+        if (PlayerBlockInventory.IsStashedGun(item))
+        {
+            if (TryDropStashedGunToWorld(player, inv, item, out string gunMsg))
+                session.SelectedItemInstanceId = null;
+            session.StatusMessage = gunMsg;
+            return;
+        }
+
         CCSPlayerPawn? pawn = player.PlayerPawn.Value;
         if (pawn == null || !pawn.IsValid || pawn.AbsOrigin == null)
         {
@@ -1403,11 +1486,11 @@ public sealed partial class ItemSpawner : BasePlugin
             pawn.AbsOrigin.Z + pawn.ViewOffset.Z + fz * 24f - 6f);
         Vector vel = new(fx * 135f, fy * 135f, Math.Max(30f, fz * 100f + 45f));
 
-        if (TrySpawnWorldItem(item.Spec, spawnPos, new QAngle(0, (eye.Y + 180f) % 360f, 0), vel, out string err))
+        if (TrySpawnWorldItem(item.Spec, spawnPos, new QAngle(0, (eye.Y + 180f) % 360f, 0), vel, out string err, item.Quantity))
         {
             inv.Remove(item);
             session.SelectedItemInstanceId = null;
-            session.StatusMessage = $"Dropped {item.Spec.DisplayName} into the world with physics.";
+            session.StatusMessage = $"Dropped {item.Spec.DisplayName} x{item.Quantity} into the world with physics.";
         }
         else
         {
@@ -1544,8 +1627,8 @@ public sealed partial class ItemSpawner : BasePlugin
                     int qCls = RarityStyle.ClampQualityClass(it.Spec.Quality);
                     for (int x = 0; x < cont.Cols; x++) SetCls(pid, "X" + x, it.X == x);
                     for (int y = 0; y < cont.Rows; y++) SetCls(pid, "Y" + y, it.Y == y);
-                    for (int w = 1; w <= 4; w++) SetCls(pid, "W" + w, it.W == w);
-                    for (int h = 1; h <= 4; h++) SetCls(pid, "H" + h, it.H == h);
+                    for (int w = 1; w <= 6; w++) SetCls(pid, "W" + w, it.W == w);
+                    for (int h = 1; h <= 6; h++) SetCls(pid, "H" + h, it.H == h);
                     SetCls(pid, "Rot", it.W != it.Spec.GridW && it.H != it.Spec.GridH);
                     SetQualityExclusive(pid, qCls);
                     SetIconCls(pid, it.Spec.IconClass);
@@ -1553,7 +1636,7 @@ public sealed partial class ItemSpawner : BasePlugin
                     SetText(pid + "_name", it.Spec.DisplayName);
                     SetText(pid + "_dim", $"{it.W}x{it.H}");
                     SetText(pid + "_tag", it.Spec.CategoryTag);
-                    SetText(pid + "_val", RarityStyle.FormatCompactValue(it.Spec.Value));
+                    SetText(pid + "_val", RarityStyle.FormatCompactValue(it.Spec.Value * it.Quantity));
                     SetText(pid + "_qty", "x" + it.Quantity);
                     SetCls(pid, "Sel", session.SelectedItemInstanceId == it.InstanceId);
                     SetCls(pid, "show", true);
@@ -1574,6 +1657,11 @@ public sealed partial class ItemSpawner : BasePlugin
             ? inv.FindByInstanceId(session.SelectedItemInstanceId.Value)
             : null;
 
+        bool holdingFirearm = player.PawnIsAlive &&
+            player.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value is { IsValid: true } actW &&
+            ResolveArmoryWeaponDef(actW) != null;
+        SetCls("act_stow_gun", "Dis", !holdingFirearm);
+
         if (selItem != null)
         {
             int qCls = RarityStyle.ClampQualityClass(selItem.Spec.Quality);
@@ -1581,13 +1669,14 @@ public sealed partial class ItemSpawner : BasePlugin
             SetIconCls("InvInspector", selItem.Spec.IconClass);
             SetText("sel_rarity", RarityStyle.TierLabel(selItem.Spec.Quality));
             SetText("sel_loc", "IN " + inv.GetContainer(selItem.Container).DisplayName);
-            SetText("sel_name", selItem.Spec.DisplayName);
-            SetText("sel_val", "$" + selItem.Spec.Value.ToString("N0"));
-            SetText("sel_weight", $"{selItem.Spec.WeightKg:0.0} kg");
+            SetText("sel_name", selItem.Quantity > 1 ? $"{selItem.Spec.DisplayName} (x{selItem.Quantity})" : selItem.Spec.DisplayName);
+            SetText("sel_val", "$" + (selItem.Spec.Value * selItem.Quantity).ToString("N0"));
+            SetText("sel_weight", $"{selItem.Spec.WeightKg * selItem.Quantity:0.0} kg");
             SetText("sel_size", $"{selItem.W} x {selItem.H}");
             SetCls("act_rotate", "Dis", selItem.W == selItem.H);
-            SetCls("act_safe", "Dis", false);
+            SetCls("act_safe", "Dis", PlayerBlockInventory.IsStashedGun(selItem));
             SetCls("act_drop", "Dis", false);
+            SetCls("act_equip_gun", "Dis", !PlayerBlockInventory.IsStashedGun(selItem));
         }
         else
         {
@@ -1602,6 +1691,7 @@ public sealed partial class ItemSpawner : BasePlugin
             SetCls("act_rotate", "Dis", true);
             SetCls("act_safe", "Dis", true);
             SetCls("act_drop", "Dis", true);
+            SetCls("act_equip_gun", "Dis", true);
         }
         SetText("inv_status", session.StatusMessage);
     }

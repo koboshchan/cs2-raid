@@ -10,6 +10,13 @@ public enum GridContainerKind
     Backpack,
 }
 
+public enum AmmoTier
+{
+    Purple = 0,   // Q4 — 90% damage
+    Gold = 1,     // Q5 — 110% damage
+    Standard = 2, // AWP .338 Lapua — 100% normal CS2 damage
+}
+
 public sealed class GridItemInstance
 {
     public required int InstanceId { get; init; }
@@ -20,6 +27,9 @@ public sealed class GridItemInstance
     public int W { get; set; }
     public int H { get; set; }
     public int Quantity { get; set; } = 1;
+    // For stashed firearms in Backpack (6x9): preserves exact loaded bullets & tier
+    public int StashedClip1 { get; set; } = -1;
+    public AmmoTier StashedAmmoTier { get; set; } = AmmoTier.Gold;
 }
 
 public sealed class GridContainer
@@ -102,21 +112,21 @@ public sealed class GridContainer
 
 public sealed class PlayerBlockInventory
 {
-    public const string MediShotItemId = "cs2_medishot";
+    public const string MediShotItemId = "14020000003";
 
     public static readonly ItemSelection MediShotSpec = new(
         Id: MediShotItemId,
-        Name: "MediShot",
-        DisplayName: "MediShot",
-        Model: "models/props/df_items/default.vmdl",
+        Name: "Enhanced Injector",
+        DisplayName: "Enhanced Injector",
+        Model: "models/df_items_all/m_843b24a61a6c23ae.vmdl",
         Quality: 2,
-        Section: "consumables",
+        Section: "meds",
         GridW: 1,
         GridH: 1,
-        Value: 180,
-        WeightKg: 0.2f,
+        Value: 55,
+        WeightKg: 0.1f,
         CategoryTag: "MED",
-        IconClass: "IC_med_injector");
+        IconClass: "IC_m_843b24a61a6c23ae");
 
     private int nextInstanceId = 1;
 
@@ -163,7 +173,136 @@ public sealed class PlayerBlockInventory
     public int TotalCells => AllContainers.Sum(c => c.TotalCells);
 
     public static bool IsMediShot(GridItemInstance item) =>
-        string.Equals(item.Spec.Id, MediShotItemId, StringComparison.OrdinalIgnoreCase);
+        IsMediShotId(item.Spec.Id);
+
+    public static bool IsMediShotId(string? id) =>
+        string.Equals(id, MediShotItemId, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(id, "cs2_medishot", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsAmmo(GridItemInstance item) => IsAmmoId(item.Spec.Id);
+
+    public static bool IsAmmoId(string? id) =>
+        !string.IsNullOrEmpty(id) && id.StartsWith("ammo_", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsStashedGun(GridItemInstance item) => IsStashedGunId(item.Spec.Id);
+
+    public static bool IsStashedGunId(string? id) =>
+        !string.IsNullOrEmpty(id) && id.StartsWith("gun_", StringComparison.OrdinalIgnoreCase);
+
+    public static int GetAmmoMaxStack(string ammoItemId)
+    {
+        if (ammoItemId.Contains("338mag", StringComparison.OrdinalIgnoreCase) ||
+            ammoItemId.Contains("_12g_", StringComparison.OrdinalIgnoreCase))
+            return 30;
+        return 60;
+    }
+
+    /// <summary>
+    /// Counts rounds of a specific ammo item ID across Pockets + Tactical Belt + Backpack (NOT Safe Box).
+    /// </summary>
+    public int CountCarriedAmmo(string ammoItemId)
+    {
+        int total = 0;
+        foreach (GridContainer c in new[] { Pockets, ChestRig, Backpack })
+        {
+            foreach (GridItemInstance it in c.Items)
+            {
+                if (string.Equals(it.Spec.Id, ammoItemId, StringComparison.OrdinalIgnoreCase))
+                    total += Math.Max(0, it.Quantity);
+            }
+        }
+        return total;
+    }
+
+    public int TryAddAmmo(ItemSelection ammoSpec, int rounds)
+    {
+        if (rounds <= 0) return 0;
+        int maxStack = GetAmmoMaxStack(ammoSpec.Id);
+        int remaining = rounds;
+        GridContainer[] order = new[] { Pockets, ChestRig, Backpack };
+
+        // 1) Top up existing matching stacks first
+        foreach (GridContainer c in order)
+        {
+            foreach (GridItemInstance it in c.Items)
+            {
+                if (remaining <= 0) break;
+                if (!string.Equals(it.Spec.Id, ammoSpec.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                int room = maxStack - it.Quantity;
+                if (room <= 0) continue;
+                int add = Math.Min(room, remaining);
+                it.Quantity += add;
+                remaining -= add;
+            }
+        }
+
+        // 2) Allocate new 1x1 stacks for leftover rounds
+        foreach (GridContainer c in order)
+        {
+            while (remaining > 0 && c.TryFindSpot(1, 1, out int x, out int y, out int w, out int h))
+            {
+                int stackAmt = Math.Min(maxStack, remaining);
+                c.Items.Add(new GridItemInstance
+                {
+                    InstanceId = nextInstanceId++,
+                    Spec = ammoSpec,
+                    Container = c.Kind,
+                    X = x,
+                    Y = y,
+                    W = w,
+                    H = h,
+                    Quantity = stackAmt,
+                });
+                remaining -= stackAmt;
+            }
+        }
+
+        return rounds - remaining;
+    }
+
+    public int TryConsumeAmmo(string ammoItemId, int rounds)
+    {
+        if (rounds <= 0) return 0;
+        int remaining = rounds;
+        // Consume from Backpack first, then ChestRig, then Pockets
+        foreach (GridContainer c in new[] { Backpack, ChestRig, Pockets })
+        {
+            for (int i = c.Items.Count - 1; i >= 0 && remaining > 0; i--)
+            {
+                GridItemInstance it = c.Items[i];
+                if (!string.Equals(it.Spec.Id, ammoItemId, StringComparison.OrdinalIgnoreCase)) continue;
+                int take = Math.Min(it.Quantity, remaining);
+                it.Quantity -= take;
+                remaining -= take;
+                if (it.Quantity <= 0)
+                    c.Items.RemoveAt(i);
+            }
+        }
+        return rounds - remaining;
+    }
+
+    public GridItemInstance? TryAddStashedGun(ItemSelection gunSpec, int clip1, AmmoTier tier)
+    {
+        if (Backpack.TryFindSpot(gunSpec.GridW, gunSpec.GridH, out int x, out int y, out int w, out int h))
+        {
+            GridItemInstance inst = new()
+            {
+                InstanceId = nextInstanceId++,
+                Spec = gunSpec,
+                Container = GridContainerKind.Backpack,
+                X = x,
+                Y = y,
+                W = w,
+                H = h,
+                Quantity = 1,
+                StashedClip1 = clip1,
+                StashedAmmoTier = tier,
+            };
+            Backpack.Items.Add(inst);
+            return inst;
+        }
+        return null;
+    }
 
     /// <summary>
     /// Counts MediShots in Pockets + Tactical Belt ONLY (Backpack &amp; Safe Box are storage-only).
@@ -237,8 +376,9 @@ public sealed class PlayerBlockInventory
         return null;
     }
 
-    public GridItemInstance? TryAddAt(ItemSelection spec, GridContainerKind kind, int x, int y, int w, int h)
+    public GridItemInstance? TryAddAt(ItemSelection spec, GridContainerKind kind, int x, int y, int w, int h, int quantity = 1)
     {
+        if (kind == GridContainerKind.SafeBox && IsStashedGunId(spec.Id)) return null;
         GridContainer c = GetContainer(kind);
         if (!c.CanPlace(x, y, w, h)) return null;
         GridItemInstance inst = new()
@@ -250,7 +390,7 @@ public sealed class PlayerBlockInventory
             Y = y,
             W = w,
             H = h,
-            Quantity = 1,
+            Quantity = Math.Max(1, quantity),
         };
         c.Items.Add(inst);
         return inst;
@@ -278,11 +418,28 @@ public sealed class PlayerBlockInventory
         return null;
     }
 
-    public GridItemInstance? TryAutoAdd(ItemSelection spec)
+    public GridItemInstance? TryAutoAdd(ItemSelection spec, int quantity = 1)
     {
-        GridContainer[] order = (spec.Quality >= 6 && spec.GridW == 1 && spec.GridH == 1)
-            ? new[] { SafeBox, Pockets, ChestRig, Backpack }
-            : new[] { Pockets, ChestRig, Backpack, SafeBox };
+        int qty = Math.Max(1, quantity);
+        if (IsAmmoId(spec.Id))
+        {
+            int added = TryAddAmmo(spec, qty);
+            if (added > 0)
+            {
+                foreach (GridContainer c in new[] { Pockets, ChestRig, Backpack })
+                {
+                    GridItemInstance? found = c.Items.LastOrDefault(i => string.Equals(i.Spec.Id, spec.Id, StringComparison.OrdinalIgnoreCase));
+                    if (found != null) return found;
+                }
+            }
+            return null;
+        }
+
+        GridContainer[] order = IsStashedGunId(spec.Id)
+            ? new[] { Backpack }
+            : (spec.Quality >= 6 && spec.GridW == 1 && spec.GridH == 1)
+                ? new[] { SafeBox, Pockets, ChestRig, Backpack }
+                : new[] { Pockets, ChestRig, Backpack, SafeBox };
 
         foreach (GridContainer c in order)
         {
@@ -297,7 +454,7 @@ public sealed class PlayerBlockInventory
                     Y = y,
                     W = w,
                     H = h,
-                    Quantity = 1,
+                    Quantity = qty,
                 };
                 c.Items.Add(inst);
                 return inst;
@@ -308,6 +465,11 @@ public sealed class PlayerBlockInventory
 
     public bool TryMove(GridItemInstance item, GridContainerKind targetKind, int x, int y, out string message)
     {
+        if (targetKind == GridContainerKind.SafeBox && IsStashedGun(item))
+        {
+            message = "Weapons cannot be placed inside the 2x2 Safe Box.";
+            return false;
+        }
         GridContainer src = GetContainer(item.Container);
         GridContainer dst = GetContainer(targetKind);
         if (dst.SingleCellOnly && (item.W != 1 || item.H != 1))
@@ -387,6 +549,11 @@ public sealed class PlayerBlockInventory
 
     public bool TryToggleSafeBox(GridItemInstance item, out string message)
     {
+        if (IsStashedGun(item))
+        {
+            message = "Weapons cannot be placed inside the 2x2 Safe Box.";
+            return false;
+        }
         GridContainerKind target = item.Container == GridContainerKind.SafeBox
             ? GridContainerKind.Backpack
             : GridContainerKind.SafeBox;

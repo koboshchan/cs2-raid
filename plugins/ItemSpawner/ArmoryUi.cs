@@ -17,50 +17,53 @@ public sealed partial class ItemSpawner
         string Category, // "primary", "pistol", "armor"
         int Price,
         int MagSize,
-        int MagPrice);
+        int MagPrice,
+        string CaliberId,
+        int GridW,
+        int GridH);
 
     private static readonly ArmoryItemDef[] ArmoryCatalog =
     {
-        // Rifles & Snipers — Official DF base gun price (100:1 × 5), Mag = mag_size × avg(Purple,Gold)/100 (Red Q6 for AWP/G3SG1/SCAR-20)
-        new("galilar", "Galil AR", "weapon_galilar", "primary", 1530, 35, 318),
-        new("famas", "FAMAS", "weapon_famas", "primary", 1555, 25, 228),
-        new("ak47", "AK-47", "weapon_ak47", "primary", 3005, 30, 300),
-        new("m4a1", "M4A4", "weapon_m4a1", "primary", 3095, 30, 273),
-        new("m4a1_silencer", "M4A1-S", "weapon_m4a1_silencer", "primary", 3095, 20, 182),
-        new("sg556", "SG 553", "weapon_sg556", "primary", 1560, 30, 273),
-        new("aug", "AUG", "weapon_aug", "primary", 3055, 30, 273),
-        new("ssg08", "SSG 08", "weapon_ssg08", "primary", 3000, 10, 137),
-        new("awp", "AWP", "weapon_awp", "primary", 7420, 5, 1777),
-        new("g3sg1", "G3SG1", "weapon_g3sg1", "primary", 2700, 20, 1395),
-        new("scar20", "SCAR-20", "weapon_scar20", "primary", 5205, 20, 1395),
+        // Rifles & Snipers — Official DF base gun price (100:1 × 5) + authentic caliber & backpack grid size
+        new("galilar",       "Galil AR",        "weapon_galilar",       "primary", 1530,  35, 315, "556x45", 5, 2),
+        new("famas",         "FAMAS",           "weapon_famas",         "primary", 1555,  25, 225, "556x45", 4, 2),
+        new("ak47",          "AK-47",           "weapon_ak47",          "primary", 3005,  30, 300, "762x39", 5, 2),
+        new("m4a1",          "M4A4",            "weapon_m4a1",          "primary", 3095,  30, 270, "556x45", 5, 2),
+        new("m4a1_silencer", "M4A1-S",          "weapon_m4a1_silencer", "primary", 3095,  20, 180, "556x45", 5, 2),
+        new("sg556",         "SG 553",          "weapon_sg556",         "primary", 1560,  30, 270, "556x45", 5, 2),
+        new("aug",           "AUG",             "weapon_aug",           "primary", 3055,  30, 270, "556x45", 4, 2),
+        new("ssg08",         "SSG 08",          "weapon_ssg08",         "primary", 3000,  10, 140, "762x51", 6, 2),
+        new("awp",           "AWP",             "weapon_awp",           "primary", 7420,   5,  90, "338mag", 6, 2),
+        new("g3sg1",         "G3SG1",           "weapon_g3sg1",         "primary", 2700,  20, 280, "762x51", 6, 2),
+        new("scar20",        "SCAR-20",         "weapon_scar20",        "primary", 5205,  20, 280, "762x51", 6, 2),
         // SMGs, Shotguns & Heavy
-        new("mac10", "MAC-10", "weapon_mac10", "primary", 500, 30, 309),
-        new("mp9", "MP9", "weapon_mp9", "primary", 1520, 30, 275),
-        new("mp7", "MP7", "weapon_mp7", "primary", 5215, 30, 248),
-        new("mp5sd", "MP5-SD", "weapon_mp5sd", "primary", 1535, 30, 275),
-        new("ump45", "UMP-45", "weapon_ump45", "primary", 1525, 25, 257),
-        new("p90", "P90", "weapon_p90", "primary", 3050, 50, 458),
-        new("bizon", "PP-Bizon", "weapon_bizon", "primary", 505, 64, 586),
-        new("nova", "Nova", "weapon_nova", "primary", 200, 8, 64),
-        new("xm1014", "XM1014", "weapon_xm1014", "primary", 1065, 7, 56),
-        new("mag7", "MAG-7", "weapon_mag7", "primary", 1275, 5, 40),
-        new("sawedoff", "Sawed-Off", "weapon_sawedoff", "primary", 1275, 7, 56),
-        new("negev", "Negev", "weapon_negev", "primary", 5340, 150, 1365),
-        new("m249", "M249", "weapon_m249", "primary", 3045, 100, 910),
+        new("mac10",         "MAC-10",          "weapon_mac10",         "primary",  500,  30, 300, "45acp",  3, 2),
+        new("mp9",           "MP9",             "weapon_mp9",           "primary", 1520,  30, 270, "9x19",   3, 2),
+        new("mp7",           "MP7",             "weapon_mp7",           "primary", 5215,  30, 270, "57x28",  3, 2),
+        new("mp5sd",         "MP5-SD",          "weapon_mp5sd",         "primary", 1535,  30, 270, "9x19",   4, 2),
+        new("ump45",         "UMP-45",          "weapon_ump45",         "primary", 1525,  25, 250, "45acp",  4, 2),
+        new("p90",           "P90",             "weapon_p90",           "primary", 3050,  50, 450, "57x28",  4, 2),
+        new("bizon",         "PP-Bizon",        "weapon_bizon",         "primary",  505,  64, 576, "9x19",   4, 2),
+        new("nova",          "Nova",            "weapon_nova",          "primary",  200,   8,  64, "12g",    5, 2),
+        new("xm1014",        "XM1014",          "weapon_xm1014",        "primary", 1065,   7,  56, "12g",    5, 2),
+        new("mag7",          "MAG-7",           "weapon_mag7",          "primary", 1275,   5,  40, "12g",    4, 2),
+        new("sawedoff",      "Sawed-Off",       "weapon_sawedoff",      "primary", 1275,   7,  56, "12g",    4, 2),
+        new("negev",         "Negev",           "weapon_negev",         "primary", 5340, 150, 1350,"556x45", 6, 2),
+        new("m249",          "M249",            "weapon_m249",          "primary", 3045, 100, 900, "556x45", 6, 2),
         // Pistols
-        new("glock", "Glock-18", "weapon_glock", "pistol", 670, 20, 183),
-        new("usp_silencer", "USP-S", "weapon_usp_silencer", "pistol", 200, 12, 110),
-        new("hkp2000", "P2000", "weapon_hkp2000", "pistol", 200, 13, 119),
-        new("p250", "P250", "weapon_p250", "pistol", 200, 13, 119),
-        new("fiveseven", "Five-SeveN", "weapon_fiveseven", "pistol", 545, 20, 183),
-        new("tec9", "Tec-9", "weapon_tec9", "pistol", 545, 18, 165),
-        new("cz75a", "CZ75-Auto", "weapon_cz75a", "pistol", 545, 12, 110),
-        new("deagle", "Desert Eagle", "weapon_deagle", "pistol", 610, 7, 83),
-        new("elite", "Dual Berettas", "weapon_elite", "pistol", 610, 30, 275),
-        new("revolver", "R8 Revolver", "weapon_revolver", "pistol", 485, 8, 69),
+        new("glock",         "Glock-18",        "weapon_glock",         "pistol",   670,  20, 180, "9x19",   2, 1),
+        new("usp_silencer",  "USP-S",           "weapon_usp_silencer",  "pistol",   200,  12, 108, "9x19",   2, 1),
+        new("hkp2000",       "P2000",           "weapon_hkp2000",       "pistol",   200,  13, 117, "9x19",   2, 1),
+        new("p250",          "P250",            "weapon_p250",          "pistol",   200,  13, 143, "357_50", 2, 1),
+        new("fiveseven",     "Five-SeveN",      "weapon_fiveseven",     "pistol",   545,  20, 180, "57x28",  2, 1),
+        new("tec9",          "Tec-9",           "weapon_tec9",          "pistol",   545,  18, 162, "9x19",   2, 1),
+        new("cz75a",         "CZ75-Auto",       "weapon_cz75a",         "pistol",   545,  12, 108, "9x19",   2, 1),
+        new("deagle",        "Desert Eagle",    "weapon_deagle",        "pistol",   610,   7,  77, "357_50", 2, 1),
+        new("elite",         "Dual Berettas",   "weapon_elite",         "pistol",   610,  30, 270, "9x19",   2, 2),
+        new("revolver",      "R8 Revolver",     "weapon_revolver",      "pistol",   485,   8,  88, "357_50", 2, 1),
         // CS2 Armor (Official DF Q4 Vest + D6 Helmet at 100:1)
-        new("kevlar", "Kevlar Vest", "item_kevlar", "armor", 545, 0, 0),
-        new("armor_helmet", "Kevlar + Helmet", "item_assaultsuit", "armor", 920, 0, 0),
+        new("kevlar",        "Kevlar Vest",     "item_kevlar",          "armor",    545,   0,   0, "",       0, 0),
+        new("armor_helmet",  "Kevlar + Helmet", "item_assaultsuit",     "armor",    920,   0,   0, "",       0, 0),
     };
 
     private static readonly Dictionary<string, ArmoryItemDef> ArmoryById =
@@ -71,7 +74,7 @@ public sealed partial class ItemSpawner
         "glock", "usp_silencer", "hkp2000", "p250", "fiveseven", "tec9",
     };
 
-    private const int MediShotUnitPrice = 180;
+    private const int MediShotUnitPrice = 55;
     private const int DefaultSsgStartBalance = 16000;
     private const int ArmoryMaxBuyMags = 8;
     private const int PhysicalMaxReserveMags = 9;
@@ -79,6 +82,7 @@ public sealed partial class ItemSpawner
     private sealed class ArmoryCart
     {
         public string ActiveTab = "TabRif"; // TabRif, TabMid, TabPis
+        public AmmoTier SelectedAmmoTier = AmmoTier.Gold; // Purple (90%) or Gold (110%)
         public string? Primary1;
         public string? Primary2;
         public string? Sidearm;
@@ -87,11 +91,12 @@ public sealed partial class ItemSpawner
         public int Pri2Mags = 2;
         public int SidearmMags = 2;
         public int MediShots = 2;
-        public string Message = "Select weapons, CS2 armor, spare mags & MediShots.";
+        public string Message = "Select weapons, armor, caliber ammo & Enhanced Injectors.";
 
         public ArmoryCart Clone() => new()
         {
             ActiveTab = ActiveTab,
+            SelectedAmmoTier = SelectedAmmoTier,
             Primary1 = Primary1,
             Primary2 = Primary2,
             Sidearm = Sidearm,
@@ -116,9 +121,15 @@ public sealed partial class ItemSpawner
         public int SupplyCost()
         {
             int c = MediShots * MediShotUnitPrice;
-            if (Primary1 != null && ArmoryById.TryGetValue(Primary1, out var p1)) c += Pri1Mags * p1.MagPrice;
-            if (Primary2 != null && ArmoryById.TryGetValue(Primary2, out var p2)) c += Pri2Mags * p2.MagPrice;
-            if (Sidearm != null && ArmoryById.TryGetValue(Sidearm, out var ps)) c += SidearmMags * ps.MagPrice;
+            static int AmmoPackCost(string? wid, int packs)
+            {
+                if (wid == null || packs <= 0 || !ArmoryById.TryGetValue(wid, out var d)) return 0;
+                AmmoCaliberDef? cal = GetCaliberForDef(d);
+                return cal != null ? packs * d.MagSize * cal.PricePerRound : packs * d.MagPrice;
+            }
+            c += AmmoPackCost(Primary1, Pri1Mags);
+            c += AmmoPackCost(Primary2, Pri2Mags);
+            c += AmmoPackCost(Sidearm, SidearmMags);
             return c;
         }
 
@@ -515,6 +526,14 @@ public sealed partial class ItemSpawner
 
         switch (id)
         {
+            case "ammo_tier_p":
+                cart.SelectedAmmoTier = AmmoTier.Purple;
+                cart.Message = "Selected PURPLE Q4 ammo (90% DMG) for non-AWP weapons.";
+                break;
+            case "ammo_tier_g":
+                cart.SelectedAmmoTier = AmmoTier.Gold;
+                cart.Message = "Selected GOLD Q5 ammo (110% DMG) for non-AWP weapons.";
+                break;
             case "sup_p1_m": cart.Pri1Mags = Math.Max(0, cart.Pri1Mags - 1); break;
             case "sup_p1_p": cart.Pri1Mags = Math.Min(ArmoryMaxBuyMags, cart.Pri1Mags + 1); break;
             case "sup_p2_m": cart.Pri2Mags = Math.Max(0, cart.Pri2Mags - 1); break;
@@ -750,19 +769,17 @@ public sealed partial class ItemSpawner
 
             CCSWeaponBase? wb = w.As<CCSWeaponBase>();
             CCSWeaponBaseVData? vdata = wb?.VData;
-            bool asClips = vdata?.ReserveAmmoAsClips ?? true;
             int maxClip = Math.Max(1, (vdata != null && vdata.MaxClip1 > 0) ? vdata.MaxClip1 : Math.Max(1, def.MagSize));
             int clip1 = Math.Clamp(w.Clip1, 0, maxClip);
-            int reserveRaw = Math.Max(0, w.ReserveAmmo[0]);
 
-            // Base gun price includes 1 loaded mag; credit exact remaining paid mags (including partial clip!)
-            double reserveMags = asClips ? reserveRaw : (double)reserveRaw / maxClip;
-            double totalMagsLeft = ((double)clip1 / maxClip) + reserveMags;
-            double paidMagsLeft = Math.Max(0.0, totalMagsLeft - 1.0);
-            int magCredit = (int)Math.Round(paidMagsLeft * def.MagPrice);
-            ammoValue += Math.Max(0, magCredit);
+            // Reserve ammo lives in inventory stacks (credited automatically by inv.TotalValue!).
+            // Credit exact loaded bullets remaining inside the weapon's chamber/magazine!
+            AmmoCaliberDef? cal = GetCaliberForDef(def);
+            int loadedBulletCredit = cal != null ? clip1 * cal.PricePerRound : 0;
+            ammoValue += Math.Max(0, loadedBulletCredit);
 
-            Log($"EXTRACT_WEAPON steam={player.SteamID} gun={def.Id} price={def.Price} clip={clip1}/{maxClip} reserve={reserveRaw} asClips={asClips} paidMags={paidMagsLeft:0.00} ammoVal={magCredit}");
+            Log($"EXTRACT_WEAPON steam={player.SteamID} gun={def.Id} price={def.Price} clip={clip1}/{maxClip} loadedAmmoVal={loadedBulletCredit}");
+            weaponAmmoStates.Remove(w.EntityHandle.Raw);
         }
 
         // Remove all carried weapons before moving player to Spectator so zero guns drop to the ground!
@@ -793,15 +810,30 @@ public sealed partial class ItemSpawner
             }
         }
 
-        // Deliver Weapons + Reserve Magazines (physical cap = 9 mags, Armory buy cap = 8 mags)
-        void DeliverWeapon(string? wid, int spareMags)
+        PlayerBlockInventory inv = GetInventory(player);
+        AmmoTier chosenTier = cart.SelectedAmmoTier == AmmoTier.Purple ? AmmoTier.Purple : AmmoTier.Gold;
+
+        // Deliver Weapons + Caliber-Linked Inventory Ammo Stacks (exact rounds!)
+        void DeliverWeapon(string? wid, int sparePacks)
         {
             if (wid == null || !ArmoryById.TryGetValue(wid, out var def)) return;
             try
             {
+                AmmoCaliberDef? cal = GetCaliberForDef(def);
+                int boughtPacks = Math.Clamp(sparePacks, 0, ArmoryMaxBuyMags);
+                AmmoTier gunTier = (cal != null && cal.SingleStandardTier) ? AmmoTier.Standard : chosenTier;
+
+                // Put bought reserve rounds directly into Pockets / Tactical Belt / Backpack ammo stacks
+                int boughtRounds = boughtPacks * def.MagSize;
+                if (cal != null && boughtRounds > 0)
+                {
+                    ItemSelection ammoSpec = BuildAmmoSpec(cal.Id, gunTier);
+                    int addedRounds = inv.TryAddAmmo(ammoSpec, boughtRounds);
+                    Log($"SHOP_AMMO_STACK steam={player.SteamID} gun={def.Id} cal={cal.Id} tier={gunTier} bought={boughtRounds} placed={addedRounds}");
+                }
+
                 player.GiveNamedItem(def.DesignerName);
-                int boughtMags = Math.Clamp(spareMags, 0, ArmoryMaxBuyMags);
-                void ApplyWeaponReserve()
+                void ApplyWeaponInit()
                 {
                     if (!player.IsValid || !player.PawnIsAlive) return;
                     CPlayer_WeaponServices? ws = player.PlayerPawn.Value?.WeaponServices;
@@ -819,18 +851,13 @@ public sealed partial class ItemSpawner
                     if (best != null)
                     {
                         EnsureWeaponPhysicalMagLimit(best);
-                        CCSWeaponBaseVData? vdata = best.VData;
-                        bool asClips = vdata?.ReserveAmmoAsClips ?? true;
-                        int maxClip = Math.Max(1, vdata?.MaxClip1 > 0 ? vdata.MaxClip1 : def.MagSize);
-                        int physicalCap = asClips ? PhysicalMaxReserveMags : PhysicalMaxReserveMags * maxClip;
-                        int targetReserve = Math.Clamp(asClips ? boughtMags : boughtMags * maxClip, 0, physicalCap);
-                        best.ReserveAmmo[0] = targetReserve;
-                        Utilities.SetStateChanged(best, "CBasePlayerWeapon", "m_pReserveAmmo");
-                        Log($"SHOP_WEAPON_AMMO steam={player.SteamID} weapon={def.DesignerName} boughtMags={boughtMags} asClips={asClips} maxClip={maxClip} vdataMax={vdata?.PrimaryReserveAmmoMax} setReserve={best.ReserveAmmo[0]}");
+                        GetOrCreateWeaponAmmoState(best, def, gunTier);
                     }
+                    SyncPlayerAmmo(player);
                 }
-                Server.NextFrame(ApplyWeaponReserve);
-                AddTimer(0.15f, ApplyWeaponReserve);
+                Server.NextFrame(ApplyWeaponInit);
+                AddTimer(0.15f, ApplyWeaponInit);
+                AddTimer(0.40f, ApplyWeaponInit);
             }
             catch (Exception ex)
             {
@@ -842,12 +869,11 @@ public sealed partial class ItemSpawner
         DeliverWeapon(cart.Primary2, cart.Pri2Mags);
         DeliverWeapon(cart.Sidearm, cart.SidearmMags);
 
-        // Deliver MediShots into Pockets / Tactical Belt -> sync to CS2 [X]
+        // Deliver Enhanced Injectors (14020000003) into Pockets / Tactical Belt -> sync to CS2 [X]
         int placedQuick = 0;
         int placedBag = 0;
         if (cart.MediShots > 0)
         {
-            PlayerBlockInventory inv = GetInventory(player);
             for (int i = 0; i < cart.MediShots; i++)
             {
                 if (inv.TryAddMediShot(out GridContainerKind dest) != null)
@@ -859,7 +885,7 @@ public sealed partial class ItemSpawner
             SyncPlayerMediShots(player);
         }
 
-        string medNote = cart.MediShots > 0 ? $" | +{placedQuick} MediShot [X]" + (placedBag > 0 ? $" (+{placedBag} in Bag)" : "") : "";
+        string medNote = cart.MediShots > 0 ? $" | +{placedQuick} Enhanced Injector [X]" + (placedBag > 0 ? $" (+{placedBag} in Bag)" : "") : "";
         if (chargedTotal > 0)
             player.PrintToChat($"\x04[Armory]\x01 Deployed loadout for \x10${chargedTotal:N0}\x01 (SSG Balance: \x04${newBal:N0}\x01){medNote}");
         else
@@ -942,6 +968,8 @@ public sealed partial class ItemSpawner
         SetCls(ShopRootId, "TabRif", cart.ActiveTab == "TabRif");
         SetCls(ShopRootId, "TabMid", cart.ActiveTab == "TabMid");
         SetCls(ShopRootId, "TabPis", cart.ActiveTab == "TabPis");
+        SetCls(ShopRootId, "AmmoPurple", cart.SelectedAmmoTier == AmmoTier.Purple);
+        SetCls(ShopRootId, "AmmoGold", cart.SelectedAmmoTier != AmmoTier.Purple);
 
         // Tile selection highlights
         foreach (ArmoryItemDef item in ArmoryCatalog)
@@ -976,10 +1004,18 @@ public sealed partial class ItemSpawner
             }
             if (visible && ArmoryById.TryGetValue(wid!, out var def))
             {
-                SetText($"sup_{prefix}_nm", def.Name);
-                SetText($"sup_{prefix}_sub", $"{def.MagSize} RDS  •  ${def.MagPrice}/mag");
-                SetText($"sup_{prefix}_qty", $"{mags} MAGS");
-                SetText($"sup_{prefix}_tot", $"${mags * def.MagPrice:N0}");
+                AmmoCaliberDef? cal = GetCaliberForDef(def);
+                int rds = mags * def.MagSize;
+                int unitPrice = cal?.PricePerRound ?? 10;
+                int rowCost = rds * unitPrice;
+                string calName = cal?.DisplayName ?? "AMMO";
+                string tierStr = (cal != null && cal.SingleStandardTier)
+                    ? "100% DMG"
+                    : (cart.SelectedAmmoTier == AmmoTier.Purple ? "PURPLE 90%" : "GOLD 110%");
+                SetText($"sup_{prefix}_nm", $"{calName}  •  {def.Name}");
+                SetText($"sup_{prefix}_sub", $"{tierStr}  •  ${unitPrice}/rd");
+                SetText($"sup_{prefix}_qty", $"{rds} RDS");
+                SetText($"sup_{prefix}_tot", $"${rowCost:N0}");
             }
         }
 
@@ -987,8 +1023,8 @@ public sealed partial class ItemSpawner
         RenderSupplyRow("p2", cart.Primary2, cart.Pri2Mags);
         RenderSupplyRow("ps", cart.Sidearm, cart.SidearmMags);
 
-        // MediShot row (always visible)
-        SetText("sup_med_nm", "MediShot");
+        // Enhanced Injector row (always visible)
+        SetText("sup_med_nm", "Enhanced Injector");
         SetText("sup_med_sub", $"POCKETS/BELT [X]  •  ${MediShotUnitPrice}/each");
         SetText("sup_med_qty", $"{cart.MediShots} QTY");
         SetText("sup_med_tot", $"${cart.MediShots * MediShotUnitPrice:N0}");
@@ -1016,22 +1052,13 @@ public sealed partial class ItemSpawner
     {
         if (w == null || !w.IsValid) return;
         CCSWeaponBaseVData? vdata = w.VData;
-        if (vdata == null || vdata.MaxClip1 <= 0 || vdata.PrimaryReserveAmmoMax <= 0) return;
+        if (vdata == null || vdata.MaxClip1 <= 0) return;
 
-        // Clip-based guns (m_bReserveAmmoAsClips == true): PrimaryReserveAmmoMax is in magazines -> 9.
-        // Tube-fed shotguns (Nova/XM1014/Sawed-Off, m_bReserveAmmoAsClips == false): shells -> 9 * MaxClip1.
-        int physicalCap = vdata.ReserveAmmoAsClips
-            ? PhysicalMaxReserveMags
-            : PhysicalMaxReserveMags * vdata.MaxClip1;
-
-        if (vdata.PrimaryReserveAmmoMax != physicalCap)
+        // ReserveAmmo[0] at runtime is ALWAYS in ROUNDS (never clips!).
+        // Keep PrimaryReserveAmmoMax high enough so carried inventory ammo pools (up to 999 rounds) are never truncated!
+        if (vdata.PrimaryReserveAmmoMax < 999)
         {
-            vdata.PrimaryReserveAmmoMax = physicalCap;
-        }
-        if (w.ReserveAmmo[0] > physicalCap)
-        {
-            w.ReserveAmmo[0] = physicalCap;
-            Utilities.SetStateChanged(w, "CBasePlayerWeapon", "m_pReserveAmmo");
+            vdata.PrimaryReserveAmmoMax = 999;
         }
     }
 
