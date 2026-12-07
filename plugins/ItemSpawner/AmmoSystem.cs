@@ -52,6 +52,7 @@ public sealed partial class ItemSpawner
         public AmmoTier LoadedTier;
         public AmmoTier SelectedReserveTier;
         public int LastSyncedReserve;
+        public int LastClip1;
     }
 
     private sealed class AmmoWheelSession
@@ -275,22 +276,41 @@ public sealed partial class ItemSpawner
             EnsureWeaponPhysicalMagLimit(w);
             WeaponAmmoState st = GetOrCreateWeaponAmmoState(w, def);
 
-            AmmoTier activeTier = cal.SingleStandardTier ? AmmoTier.Lv6 : st.SelectedReserveTier;
+            AmmoTier activeTier = cal.SingleStandardTier ? AmmoTier.Lv6 : st.LoadedTier;
             int avail = inv.CountCarriedAmmoRounds(GetAmmoItemId(cal.Id, activeTier));
 
-            // If selected tier has 0 rounds left, seamlessly fall back to highest available carried tier (Lv5 -> Lv4 -> Lv3)
-            if (!cal.SingleStandardTier && avail <= 0)
+            // NEVER mix ammo tiers inside the same magazine!
+            // While Clip1 > 0, ReserveAmmo[0] ONLY reflects the exact currently loaded tier.
+            // Only when the magazine is completely EMPTY (Clip1 == 0) and loaded tier has 0 reserve
+            // do we allow auto-fallback to another carried tier (Lv5 -> Lv4 -> Lv3).
+            if (!cal.SingleStandardTier)
             {
-                foreach (AmmoTier cand in new[] { AmmoTier.Lv5, AmmoTier.Lv4, AmmoTier.Lv3 })
+                if (avail > 0)
                 {
-                    if (cand == activeTier) continue;
-                    int altAvail = inv.CountCarriedAmmoRounds(GetAmmoItemId(cal.Id, cand));
-                    if (altAvail > 0)
+                    st.SelectedReserveTier = activeTier;
+                }
+                else if (w.Clip1 <= 0)
+                {
+                    // Prefer already-selected reserve tier if it has ammo, else highest carried tier
+                    int selAvail = inv.CountCarriedAmmoRounds(GetAmmoItemId(cal.Id, st.SelectedReserveTier));
+                    if (selAvail > 0)
                     {
-                        st.SelectedReserveTier = cand;
-                        activeTier = cand;
-                        avail = altAvail;
-                        break;
+                        activeTier = st.SelectedReserveTier;
+                        avail = selAvail;
+                    }
+                    else
+                    {
+                        foreach (AmmoTier cand in new[] { AmmoTier.Lv5, AmmoTier.Lv4, AmmoTier.Lv3 })
+                        {
+                            int altAvail = inv.CountCarriedAmmoRounds(GetAmmoItemId(cal.Id, cand));
+                            if (altAvail > 0)
+                            {
+                                st.SelectedReserveTier = cand;
+                                activeTier = cand;
+                                avail = altAvail;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -302,6 +322,7 @@ public sealed partial class ItemSpawner
                 Utilities.SetStateChanged(w, "CBasePlayerWeapon", "m_pReserveAmmo");
             }
             st.LastSyncedReserve = clamped;
+            st.LastClip1 = Math.Max(0, w.Clip1);
         }
     }
 
@@ -332,6 +353,7 @@ public sealed partial class ItemSpawner
                 WeaponAmmoState st = GetOrCreateWeaponAmmoState(w, def);
 
                 int liveReserve = Math.Max(0, w.ReserveAmmo[0]);
+                int liveClip = Math.Max(0, w.Clip1);
                 if (liveReserve < st.LastSyncedReserve)
                 {
                     int consumed = st.LastSyncedReserve - liveReserve;
@@ -341,10 +363,12 @@ public sealed partial class ItemSpawner
                     anyChanged = true;
                     Log($"AMMO_RELOAD steam={player.SteamID} gun={def.Id} cal={cal.Id} tier={tierUsed} used={consumed} deducted={deducted}");
                 }
-                else if (liveReserve != st.LastSyncedReserve)
+                else if (liveReserve != st.LastSyncedReserve || (liveClip == 0 && st.LastClip1 > 0))
                 {
+                    // Enforce inventory authority AND unlock non-mixed fallback tier the instant Clip1 hits 0
                     anyChanged = true;
                 }
+                st.LastClip1 = liveClip;
             }
 
             if (anyChanged)
@@ -560,8 +584,8 @@ public sealed partial class ItemSpawner
         static string FormatMagsLeft(int rounds, int mSize)
         {
             if (rounds <= 0) return "0";
-            if (rounds % mSize == 0) return $"{rounds / mSize}M";
-            return $"{(float)rounds / mSize:0.0}M";
+            int mags = (rounds + mSize - 1) / mSize; // ceiling: 40/30 -> 2M, 30/30 -> 1M, 29/30 -> 1M
+            return $"{mags}M";
         }
 
         if (cal.SingleStandardTier)
@@ -761,8 +785,8 @@ public sealed partial class ItemSpawner
         SyncPlayerAmmo(player);
 
         int remRds = inv.CountCarriedAmmoRounds(targetAmmoId);
-        string remMagsStr = remRds % maxClip == 0 ? $"{remRds / maxClip}" : $"{(float)remRds / maxClip:0.0}";
-        player.PrintToChat($"\x04[Ammo]\x01 Loaded {def.Name} with {tierLabel} ({toLoad}/{maxClip} rds, {remRds} reserve / {remMagsStr} mags).");
+        int remMags = remRds <= 0 ? 0 : (remRds + maxClip - 1) / maxClip;
+        player.PrintToChat($"\x04[Ammo]\x01 Loaded {def.Name} with {tierLabel} ({toLoad}/{maxClip} rds, {remRds} reserve / {remMags} mag{(remMags == 1 ? "" : "s")}).");
         Log($"AMMO_SWITCH steam={player.SteamID} gun={def.Id} cal={cal.Id} -> {targetTier} loaded={toLoad} returnedOld={oldClip}");
     }
 
