@@ -91,8 +91,17 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
             BaseSpeed: 1.06f)
     ];
 
+    private sealed class ActiveGlowEntry
+    {
+        public required ulong TargetSteamId;
+        public required CDynamicProp Relay;
+        public required CDynamicProp Glow;
+        public required HashSet<ulong> ViewerSteamIds;
+    }
+
     private readonly Dictionary<string, PlayerState> _states = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CssTimer> _outlineTimers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ActiveGlowEntry> _activeGlows = new(StringComparer.Ordinal);
     private CssTimer? _maintenanceTimer;
 
     // Verified Linux CS2 server signature for CSmokeGrenadeProjectile::Create(origin, angles, velocity, angImpulse, owner, itemDefIndex=45, teamNum)
@@ -109,7 +118,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
     private readonly HashSet<int> _opLockedSlots = new();
 
     public override string ModuleName => "Delta Ops";
-    public override string ModuleVersion => "2.2.5-stinger-8smoke-grenade-fix";
+    public override string ModuleVersion => "2.2.6-bonemerge-highlights";
 
     private static readonly PluginCapability<Action<int, int>> CapOpenOpUi = new("deltaops:open_ui");
     private static readonly PluginCapability<Action<int>> CapCloseOpUi = new("deltaops:close_ui");
@@ -186,6 +195,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         RegisterListener<Listeners.OnMapEnd>(OnMapEnd);
         RegisterListener<Listeners.OnClientDisconnect>(OnClientDisconnect);
         RegisterListener<Listeners.OnTick>(OnTick);
+        RegisterListener<Listeners.CheckTransmit>(OnDeltaOpsCheckTransmit);
         RegisterListener<Listeners.OnCustomHudClicked>(OnOperatorHudClicked);
         RegisterListener<Listeners.OnEntityTakeDamagePre>(OnDeltaOpsTakeDamagePre);
 
@@ -533,7 +543,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
             var aState = GetExistingState(attacker);
             if (aState?.Operator == OperatorId.Luna)
             {
-                ShowOutline(victim, Config.LunaPassiveHighlightSeconds);
+                ShowOutline(victim, Config.LunaPassiveHighlightSeconds, attacker);
             }
         }
 
@@ -1342,7 +1352,7 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
             var horizDist = MathF.Sqrt(dx * dx + dy * dy);
             if (horizDist <= radiusUnits)
             {
-                ShowOutline(enemy, Config.LunaAbilityHighlightSeconds);
+                ShowOutline(enemy, Config.LunaAbilityHighlightSeconds, player);
                 marked++;
             }
         }
@@ -1683,27 +1693,126 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
         }
     }
 
-    private void ShowOutline(CCSPlayerController player, float duration)
+    private void OnDeltaOpsCheckTransmit(CCheckTransmitInfoList infoList)
+    {
+        if (_activeGlows.Count == 0) return;
+
+        foreach ((CCheckTransmitInfo info, CCSPlayerController? viewer) in infoList)
+        {
+            ulong viewerSid = (viewer != null && viewer.IsValid && !viewer.IsBot && !viewer.IsHLTV) ? viewer.SteamID : 0;
+            foreach (var entry in _activeGlows.Values)
+            {
+                bool canSee = viewerSid != 0 &&
+                              viewerSid != entry.TargetSteamId &&
+                              entry.ViewerSteamIds.Contains(viewerSid);
+                if (canSee)
+                {
+                    if (entry.Relay.IsValid) info.TransmitEntities.Add((int)entry.Relay.Index);
+                    if (entry.Glow.IsValid) info.TransmitEntities.Add((int)entry.Glow.Index);
+                }
+                else
+                {
+                    if (entry.Glow.IsValid) info.TransmitEntities.Remove((int)entry.Glow.Index);
+                    if (entry.Relay.IsValid) info.TransmitEntities.Remove((int)entry.Relay.Index);
+                }
+            }
+        }
+    }
+
+    private HashSet<ulong> CollectScannerViewers(CCSPlayerController? scanner, ulong targetSteamId)
+    {
+        var viewers = new HashSet<ulong>();
+        if (scanner == null || !scanner.IsValid || scanner.SteamID == 0) return viewers;
+
+        if (scanner.SteamID != targetSteamId)
+            viewers.Add(scanner.SteamID);
+
+        try
+        {
+            var isMate = CapRaidIsTeammate.Get();
+            if (isMate != null)
+            {
+                foreach (var p in Utilities.GetPlayers())
+                {
+                    if (!IsHumanController(p) || p.SteamID == 0 || p.SteamID == targetSteamId) continue;
+                    if (isMate(scanner.SteamID, p.SteamID))
+                        viewers.Add(p.SteamID);
+                }
+            }
+        }
+        catch { }
+
+        return viewers;
+    }
+
+    private void ShowOutline(CCSPlayerController player, float duration, CCSPlayerController? scanner = null)
     {
         if (!IsCombatController(player)) return;
         var pawn = player.PlayerPawn.Value;
         if (pawn == null || !pawn.IsValid) return;
 
         var key = GetPlayerKey(player);
+        var viewers = CollectScannerViewers(scanner, player.SteamID);
+        if (viewers.Count == 0) return;
+
+        if (_activeGlows.TryGetValue(key, out var existing) && existing.Relay.IsValid && existing.Glow.IsValid)
+        {
+            foreach (var v in viewers) existing.ViewerSteamIds.Add(v);
+            if (_outlineTimers.Remove(key, out var oldTimer)) oldTimer.Kill();
+            _outlineTimers[key] = AddTimer(duration, () => ClearOutline(key), TimerFlags.STOP_ON_MAPCHANGE);
+            return;
+        }
+
         ClearOutline(key);
 
-        pawn.Glow.GlowType = 3;
-        pawn.Glow.GlowRange = 5000;
-        pawn.Glow.GlowRangeMin = 0;
-        pawn.Glow.GlowColorOverride = Color.FromArgb(255, 255, 45, 45);
-        pawn.Glow.Flashing = false;
-        pawn.Glow.GlowTime = duration;
-        pawn.Glow.GlowStartTime = Server.CurrentTime;
-        pawn.Glow.EligibleForScreenHighlight = true;
-        pawn.Glow.Glowing = true;
-        Utilities.SetStateChanged(pawn, "CBaseModelEntity", "m_Glow");
+        try
+        {
+            string modelName = pawn.CBodyComponent?.SceneNode?.GetSkeletonInstance()?.ModelState.ModelName ?? "";
+            if (string.IsNullOrWhiteSpace(modelName))
+                modelName = "characters/models/ctm_sas/ctm_sas.vmdl";
 
-        _outlineTimers[key] = AddTimer(duration, () => ClearOutline(key), TimerFlags.STOP_ON_MAPCHANGE);
+            var modelRelay = Utilities.CreateEntityByName<CDynamicProp>("prop_dynamic");
+            var modelGlow = Utilities.CreateEntityByName<CDynamicProp>("prop_dynamic");
+            if (modelRelay == null || !modelRelay.IsValid || modelGlow == null || !modelGlow.IsValid)
+            {
+                try { if (modelRelay != null && modelRelay.IsValid) modelRelay.Remove(); } catch { }
+                try { if (modelGlow != null && modelGlow.IsValid) modelGlow.Remove(); } catch { }
+                return;
+            }
+
+            modelRelay.Spawnflags = 256u;
+            modelRelay.RenderMode = RenderMode_t.kRenderNone;
+            modelRelay.SetModel(modelName);
+            modelRelay.DispatchSpawn();
+            modelRelay.AcceptInput("FollowEntity", pawn, modelRelay, "!activator");
+
+            modelGlow.Spawnflags = 256u;
+            modelGlow.Render = Color.FromArgb(1, 255, 255, 255);
+            modelGlow.SetModel(modelName);
+            modelGlow.DispatchSpawn();
+            modelGlow.AcceptInput("FollowEntity", modelRelay, modelGlow, "!activator");
+
+            modelGlow.Glow.GlowColorOverride = Color.FromArgb(255, 255, 45, 45);
+            modelGlow.Glow.GlowRange = 5000;
+            modelGlow.Glow.GlowRangeMin = 0;
+            modelGlow.Glow.GlowTeam = -1;
+            modelGlow.Glow.GlowType = 3;
+            modelGlow.Glow.Glowing = true;
+            Utilities.SetStateChanged(modelGlow, "CBaseModelEntity", "m_Glow");
+
+            _activeGlows[key] = new ActiveGlowEntry
+            {
+                TargetSteamId = player.SteamID,
+                Relay = modelRelay,
+                Glow = modelGlow,
+                ViewerSteamIds = viewers,
+            };
+            _outlineTimers[key] = AddTimer(duration, () => ClearOutline(key), TimerFlags.STOP_ON_MAPCHANGE);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning("ShowOutline bonemerge error: {Message}", ex.Message);
+        }
     }
 
     private void ClearOutline(string key)
@@ -1713,23 +1822,17 @@ public sealed class DeltaOpsPlugin : BasePlugin, IPluginConfig<DeltaOpsConfig>
             timer.Kill();
         }
 
-        var player = FindPlayerByKey(key);
-        var pawn = player?.PlayerPawn.Value;
-        if (pawn == null || !pawn.IsValid) return;
-
-        pawn.Glow.GlowType = 0;
-        pawn.Glow.GlowRange = 0;
-        pawn.Glow.GlowRangeMin = 0;
-        pawn.Glow.GlowColorOverride = Color.Transparent;
-        pawn.Glow.Flashing = false;
-        pawn.Glow.EligibleForScreenHighlight = false;
-        pawn.Glow.Glowing = false;
-        Utilities.SetStateChanged(pawn, "CBaseModelEntity", "m_Glow");
+        if (_activeGlows.Remove(key, out var entry))
+        {
+            try { if (entry.Glow.IsValid) entry.Glow.Remove(); } catch { }
+            try { if (entry.Relay.IsValid) entry.Relay.Remove(); } catch { }
+        }
     }
 
     private void ClearAllOutlines()
     {
-        foreach (var key in _outlineTimers.Keys.ToList())
+        var keys = _outlineTimers.Keys.Concat(_activeGlows.Keys).Distinct(StringComparer.Ordinal).ToList();
+        foreach (var key in keys)
         {
             ClearOutline(key);
         }
