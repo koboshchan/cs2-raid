@@ -21,7 +21,7 @@ public enum AmmoTier
 public sealed class GridItemInstance
 {
     public required int InstanceId { get; init; }
-    public required ItemSelection Spec { get; init; }
+    public required ItemSelection Spec { get; set; }
     public GridContainerKind Container { get; set; }
     public int X { get; set; }
     public int Y { get; set; }

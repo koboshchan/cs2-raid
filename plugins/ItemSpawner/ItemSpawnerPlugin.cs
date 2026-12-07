@@ -18,7 +18,7 @@ using CounterStrikeSharp.API.Modules.Utils;
 public sealed partial class ItemSpawner : BasePlugin
 {
     public override string ModuleName => "ItemSpawner";
-    public override string ModuleVersion => "1.7.3-exact-clip-reload";
+    public override string ModuleVersion => "1.7.4-gun-unload-ammo";
     public override string ModuleAuthor => "koboshchan";
     private bool pluginUnloaded;
 
@@ -1508,6 +1508,11 @@ public sealed partial class ItemSpawner : BasePlugin
                         session.SelectedItemInstanceId = null;
                     session.StatusMessage = eqMsg;
                 }
+                else if (id == "act_unload_gun")
+                {
+                    TryUnloadStashedGun(player, inv, sel, out string unMsg);
+                    session.StatusMessage = unMsg;
+                }
                 else if (id == "act_safe")
                 {
                     bool moved = inv.TryToggleSafeBox(sel, out string msg);
@@ -1740,8 +1745,10 @@ public sealed partial class ItemSpawner : BasePlugin
         {
             int qCls = RarityStyle.ClampQualityClass(selItem.Spec.Quality);
             bool isAmmoSel = PlayerBlockInventory.IsAmmo(selItem);
+            bool isGunSel = PlayerBlockInventory.IsStashedGun(selItem);
             for (int q = 1; q <= 6; q++) SetCls("InvInspector", "Q" + q, qCls == q);
             SetCls("InvInspector", "AmmoSel", isAmmoSel);
+            SetCls("InvInspector", "GunSel", isGunSel);
             SetIconCls("InvInspector", selItem.Spec.IconClass);
             SetText("sel_rarity", RarityStyle.TierLabel(selItem.Spec.Quality));
             SetText("sel_loc", "IN " + inv.GetContainer(selItem.Container).DisplayName);
@@ -1754,14 +1761,16 @@ public sealed partial class ItemSpawner : BasePlugin
             SetText("sel_size", $"{selItem.W} x {selItem.H}");
             SetCls("act_rotate", "Dis", selItem.W == selItem.H);
             SetCls("act_split", "Dis", !isAmmoSel || selItem.MagRounds < 2);
-            SetCls("act_safe", "Dis", PlayerBlockInventory.IsStashedGun(selItem));
+            SetCls("act_safe", "Dis", isGunSel);
             SetCls("act_drop", "Dis", false);
-            SetCls("act_equip_gun", "Dis", !PlayerBlockInventory.IsStashedGun(selItem));
+            SetCls("act_unload_gun", "Dis", !isGunSel || selItem.StashedClip1 <= 0);
+            SetCls("act_equip_gun", "Dis", !isGunSel);
         }
         else
         {
             for (int q = 1; q <= 6; q++) SetCls("InvInspector", "Q" + q, false);
             SetCls("InvInspector", "AmmoSel", false);
+            SetCls("InvInspector", "GunSel", false);
             SetIconCls("InvInspector", null);
             SetText("sel_rarity", "READY");
             SetText("sel_loc", "NO SELECTION");
@@ -1773,6 +1782,7 @@ public sealed partial class ItemSpawner : BasePlugin
             SetCls("act_split", "Dis", true);
             SetCls("act_safe", "Dis", true);
             SetCls("act_drop", "Dis", true);
+            SetCls("act_unload_gun", "Dis", true);
             SetCls("act_equip_gun", "Dis", true);
         }
 

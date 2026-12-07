@@ -974,6 +974,44 @@ public sealed partial class ItemSpawner
         return true;
     }
 
+    private bool TryUnloadStashedGun(CCSPlayerController player, PlayerBlockInventory inv, GridItemInstance item, out string message)
+    {
+        message = "Select a stowed weapon in your backpack first.";
+        if (!player.IsValid || !PlayerBlockInventory.IsStashedGun(item)) return false;
+        ArmoryItemDef? def = ResolveArmoryDefFromStashedGun(item);
+        AmmoCaliberDef? cal = GetCaliberForDef(def);
+        if (def == null || cal == null)
+        {
+            message = "This weapon cannot be unloaded.";
+            return false;
+        }
+        if (item.StashedClip1 <= 0)
+        {
+            message = $"{def.Name} is already empty (0 rds).";
+            return false;
+        }
+
+        AmmoTier tier = cal.SingleStandardTier ? AmmoTier.Lv6 : item.StashedAmmoTier;
+        ItemSelection ammoSpec = BuildAmmoSpec(cal.Id, tier);
+        int toUnload = item.StashedClip1;
+        int placed = inv.TryAddAmmoRounds(ammoSpec, toUnload);
+        if (placed <= 0)
+        {
+            message = $"Inventory full — no 1x1 space for {ammoSpec.DisplayName}.";
+            return false;
+        }
+
+        item.StashedClip1 = Math.Max(0, item.StashedClip1 - placed);
+        item.Spec = BuildStashedGunSpec(def, item.StashedClip1, tier);
+        SyncPlayerAmmo(player);
+
+        message = item.StashedClip1 == 0
+            ? $"Unloaded {placed}x {ammoSpec.DisplayName} from {def.Name}."
+            : $"Unloaded {placed}x {ammoSpec.DisplayName} ({item.StashedClip1} rds left in {def.Name}).";
+        Log($"GUN_UNLOAD steam={player.SteamID} gun={def.Id} cal={cal.Id} tier={tier} unloaded={placed} remClip={item.StashedClip1}");
+        return true;
+    }
+
     private bool TryDropStashedGunToWorld(CCSPlayerController player, PlayerBlockInventory inv, GridItemInstance item, out string message)
     {
         message = "Cannot drop weapon.";
