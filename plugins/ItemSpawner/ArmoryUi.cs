@@ -529,15 +529,15 @@ public sealed partial class ItemSpawner
         {
             case "ammo_tier_3":
                 cart.SelectedAmmoTier = AmmoTier.Lv3;
-                cart.Message = "Selected LV3 BLUE ammo (budget tier, non-stacking 1x1 mags).";
+                cart.Message = "Selected LV3 BLUE ammo (stacks to 60, AWP to 20).";
                 break;
             case "ammo_tier_4":
                 cart.SelectedAmmoTier = AmmoTier.Lv4;
-                cart.Message = "Selected LV4 PURPLE ammo (standard AP tier, non-stacking 1x1 mags).";
+                cart.Message = "Selected LV4 PURPLE ammo (stacks to 60, AWP to 20).";
                 break;
             case "ammo_tier_5":
                 cart.SelectedAmmoTier = AmmoTier.Lv5;
-                cart.Message = "Selected LV5 GOLD ammo (high-penetration tier, non-stacking 1x1 mags).";
+                cart.Message = "Selected LV5 GOLD ammo (stacks to 60, AWP to 20).";
                 break;
             case "sup_p1_m": cart.Pri1Mags = Math.Max(0, cart.Pri1Mags - 1); break;
             case "sup_p1_p": cart.Pri1Mags = Math.Min(ArmoryMaxBuyMags, cart.Pri1Mags + 1); break;
@@ -829,7 +829,7 @@ public sealed partial class ItemSpawner
             ? cart.SelectedAmmoTier
             : AmmoTier.Lv4;
 
-        // Deliver Weapons + Non-Stacking 1x1 Caliber Magazines (each mag occupies its own 1x1 cell!)
+        // Deliver Weapons + Stackable Caliber Ammo (up to 60/stack, AWP .338 up to 20/stack)
         void DeliverWeapon(string? wid, int sparePacks)
         {
             if (wid == null || !ArmoryById.TryGetValue(wid, out var def)) return;
@@ -839,11 +839,12 @@ public sealed partial class ItemSpawner
                 int boughtPacks = Math.Clamp(sparePacks, 0, ArmoryMaxBuyMags);
                 AmmoTier gunTier = (cal != null && cal.SingleStandardTier) ? AmmoTier.Lv6 : chosenTier;
 
-                if (cal != null && boughtPacks > 0)
+                int boughtRounds = boughtPacks * def.MagSize;
+                if (cal != null && boughtRounds > 0)
                 {
-                    ItemSelection ammoSpec = BuildAmmoSpec(cal.Id, gunTier, def.MagSize);
-                    int placedMags = inv.TryAddAmmoMags(ammoSpec, boughtPacks, def.MagSize);
-                    Log($"SHOP_AMMO_MAGS steam={player.SteamID} gun={def.Id} cal={cal.Id} tier={gunTier} boughtMags={boughtPacks} placedMags={placedMags} magSize={def.MagSize}");
+                    ItemSelection ammoSpec = BuildAmmoSpec(cal.Id, gunTier);
+                    int placedRds = inv.TryAddAmmoRounds(ammoSpec, boughtRounds);
+                    Log($"SHOP_AMMO_STACK steam={player.SteamID} gun={def.Id} cal={cal.Id} tier={gunTier} boughtRds={boughtRounds} placedRds={placedRds}");
                 }
 
                 player.GiveNamedItem(def.DesignerName);

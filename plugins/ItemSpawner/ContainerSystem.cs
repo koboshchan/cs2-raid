@@ -1483,7 +1483,10 @@ public sealed partial class ItemSpawner
             }
         }
 
-        int revValue = inst.Items.Where(x => x.Revealed).Sum(x => x.Spec.Value * x.Quantity);
+        int revValue = inst.Items.Where(x => x.Revealed).Sum(x =>
+            PlayerBlockInventory.IsAmmoId(x.Spec.Id)
+                ? x.Spec.Value * Math.Max(0, x.MagRounds)
+                : x.Spec.Value * Math.Max(1, x.Quantity));
         SetText("cnt_title", inst.Def.Name.ToUpperInvariant());
         SetText("cnt_value", revValue.ToString("N0"));
         SetText("inv_pkt", $"{inv.Pockets.UsedCells}/{inv.Pockets.TotalCells}");
@@ -1553,8 +1556,8 @@ public sealed partial class ItemSpawner
                     string itLabel = PlayerBlockInventory.IsAmmoId(it.Spec.Id) && it.MagRounds > 0
                         ? $"{it.Spec.DisplayName} ({it.MagRounds}r)"
                         : (it.Quantity > 1 ? $"{it.Spec.DisplayName} x{it.Quantity}" : it.Spec.DisplayName);
-                    int itVal = (PlayerBlockInventory.IsAmmoId(it.Spec.Id) && it.MagCapacity > 0)
-                        ? Math.Max(1, (int)Math.Round(it.Spec.Value * (double)it.MagRounds / it.MagCapacity))
+                    int itVal = PlayerBlockInventory.IsAmmoId(it.Spec.Id)
+                        ? it.Spec.Value * Math.Max(0, it.MagRounds)
                         : it.Spec.Value * Math.Max(1, it.Quantity);
                     SetText(pid + "_name", itLabel);
                     SetText(pid + "_tag", it.Spec.CategoryTag);

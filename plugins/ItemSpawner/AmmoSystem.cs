@@ -61,6 +61,7 @@ public sealed partial class ItemSpawner
         public required uint WeaponRaw;
         public required string WeaponName;
         public required string CaliberId;
+        public int MagSize;
         public float OpenedAt;
         public bool SawReloadDownAfterOpen;
     }
@@ -156,8 +157,7 @@ public sealed partial class ItemSpawner
     {
         AmmoCaliberDef cal = CaliberById.TryGetValue(caliberId, out var found) ? found : AmmoCalibers[4];
         AmmoTier normTier = cal.SingleStandardTier ? AmmoTier.Lv6 : (tier is AmmoTier.Lv3 or AmmoTier.Lv4 or AmmoTier.Lv5 ? tier : AmmoTier.Lv4);
-        int cap = magSize > 0 ? magSize : cal.DefaultMagSize;
-        int fullMagValue = Math.Max(1, cap * GetAmmoRoundPrice(cal, normTier));
+        int roundValue = Math.Max(1, GetAmmoRoundPrice(cal, normTier));
         string shortName = GetAmmoShortName(cal, normTier);
         string key = GetAmmoAssetKey(cal.Id, normTier);
         int quality = normTier switch
@@ -178,8 +178,8 @@ public sealed partial class ItemSpawner
             Section: "ammo",
             GridW: 1,
             GridH: 1,
-            Value: fullMagValue,
-            WeightKg: 0.25f,
+            Value: roundValue,
+            WeightKg: 0.006f,
             CategoryTag: $"LV{quality}",
             IconClass: $"IC_{key}");
     }
@@ -418,6 +418,7 @@ public sealed partial class ItemSpawner
         try
         {
             CCSCustomHudLayout hud = EnsureAmmoWheelHud(out _);
+            int magSize = Math.Max(1, (activeWeapon.VData != null && activeWeapon.VData.MaxClip1 > 0) ? activeWeapon.VData.MaxClip1 : Math.Max(1, def.MagSize));
             AmmoWheelSession sess = new()
             {
                 Player = player,
@@ -425,6 +426,7 @@ public sealed partial class ItemSpawner
                 WeaponRaw = activeWeapon.EntityHandle.Raw,
                 WeaponName = def.Name,
                 CaliberId = cal.Id,
+                MagSize = magSize,
                 OpenedAt = Server.CurrentTime,
                 SawReloadDownAfterOpen = false,
             };
@@ -553,36 +555,44 @@ public sealed partial class ItemSpawner
             : (cal.SingleStandardTier ? AmmoTier.Lv6 : AmmoTier.Lv4);
 
         SetText("aw_caliber", $"{cal.DisplayName.ToUpperInvariant()}  //  {sess.WeaponName.ToUpperInvariant()}");
+        int magSize = Math.Max(1, sess.MagSize > 0 ? sess.MagSize : cal.DefaultMagSize);
+
+        static string FormatMagsLeft(int rounds, int mSize)
+        {
+            if (rounds <= 0) return "0";
+            if (rounds % mSize == 0) return $"{rounds / mSize}M";
+            return $"{(float)rounds / mSize:0.0}M";
+        }
 
         if (cal.SingleStandardTier)
         {
-            int awpMags = inv.CountCarriedAmmoMags(GetAmmoItemId(cal.Id, AmmoTier.Lv6));
+            int awpRds = inv.CountCarriedAmmoRounds(GetAmmoItemId(cal.Id, AmmoTier.Lv6));
             SetCls(AmmoWheelRootId, "AwpMode", true);
             SetCls(AmmoWheelRootId, "TierLv3", false);
             SetCls(AmmoWheelRootId, "TierLv4", false);
             SetCls(AmmoWheelRootId, "TierLv5", true);
-            SetText("aw_a_cnt", awpMags > 0 ? $"{awpMags}M" : "0");
+            SetText("aw_a_cnt", FormatMagsLeft(awpRds, magSize));
         }
         else
         {
-            int m3 = inv.CountCarriedAmmoMags(GetAmmoItemId(cal.Id, AmmoTier.Lv3));
-            int m4 = inv.CountCarriedAmmoMags(GetAmmoItemId(cal.Id, AmmoTier.Lv4));
-            int m5 = inv.CountCarriedAmmoMags(GetAmmoItemId(cal.Id, AmmoTier.Lv5));
+            int r3 = inv.CountCarriedAmmoRounds(GetAmmoItemId(cal.Id, AmmoTier.Lv3));
+            int r4 = inv.CountCarriedAmmoRounds(GetAmmoItemId(cal.Id, AmmoTier.Lv4));
+            int r5 = inv.CountCarriedAmmoRounds(GetAmmoItemId(cal.Id, AmmoTier.Lv5));
 
             SetCls(AmmoWheelRootId, "AwpMode", false);
             SetCls(AmmoWheelRootId, "TierLv3", loadedTier == AmmoTier.Lv3);
             SetCls(AmmoWheelRootId, "TierLv4", loadedTier == AmmoTier.Lv4);
             SetCls(AmmoWheelRootId, "TierLv5", loadedTier == AmmoTier.Lv5);
-            SetCls(AmmoWheelRootId, "EmptyLv3", m3 <= 0);
-            SetCls(AmmoWheelRootId, "EmptyLv4", m4 <= 0);
-            SetCls(AmmoWheelRootId, "EmptyLv5", m5 <= 0);
+            SetCls(AmmoWheelRootId, "EmptyLv3", r3 <= 0);
+            SetCls(AmmoWheelRootId, "EmptyLv4", r4 <= 0);
+            SetCls(AmmoWheelRootId, "EmptyLv5", r5 <= 0);
 
-            SetText("aw_3_lbl", loadedTier == AmmoTier.Lv3 ? $"> {cal.NameLv3}" : cal.NameLv3);
-            SetText("aw_3_cnt", m3 > 0 ? $"{m3}M" : "0");
-            SetText("aw_4_lbl", loadedTier == AmmoTier.Lv4 ? $"> {cal.NameLv4}" : cal.NameLv4);
-            SetText("aw_4_cnt", m4 > 0 ? $"{m4}M" : "0");
-            SetText("aw_5_lbl", loadedTier == AmmoTier.Lv5 ? $"> {cal.NameLv5}" : cal.NameLv5);
-            SetText("aw_5_cnt", m5 > 0 ? $"{m5}M" : "0");
+            SetText("aw_3_lbl", (loadedTier == AmmoTier.Lv3 ? "> " : "") + $"{cal.NameLv3} ({r3})");
+            SetText("aw_3_cnt", FormatMagsLeft(r3, magSize));
+            SetText("aw_4_lbl", (loadedTier == AmmoTier.Lv4 ? "> " : "") + $"{cal.NameLv4} ({r4})");
+            SetText("aw_4_cnt", FormatMagsLeft(r4, magSize));
+            SetText("aw_5_lbl", (loadedTier == AmmoTier.Lv5 ? "> " : "") + $"{cal.NameLv5} ({r5})");
+            SetText("aw_5_cnt", FormatMagsLeft(r5, magSize));
         }
     }
 
@@ -731,12 +741,12 @@ public sealed partial class ItemSpawner
 
         int maxClip = Math.Max(1, (w.VData != null && w.VData.MaxClip1 > 0) ? w.VData.MaxClip1 : Math.Max(1, def.MagSize));
 
-        // Return remaining bullets in the current magazine back into inventory as a non-stacking 1x1 partial mag
+        // Return remaining bullets in the current magazine back into inventory stacks of the old tier (up to 60/20)
         int oldClip = Math.Max(0, w.Clip1);
         if (oldClip > 0)
         {
-            ItemSelection oldSpec = BuildAmmoSpec(cal.Id, st.LoadedTier, maxClip);
-            inv.TryAddAmmoMag(oldSpec, oldClip, maxClip);
+            ItemSelection oldSpec = BuildAmmoSpec(cal.Id, st.LoadedTier);
+            inv.TryAddAmmoRounds(oldSpec, oldClip);
         }
 
         // Load up to 1 full magazine of the target tier
@@ -750,8 +760,9 @@ public sealed partial class ItemSpawner
         Utilities.SetStateChanged(w, "CBasePlayerWeapon", "m_iClip1");
         SyncPlayerAmmo(player);
 
-        int remMags = inv.CountCarriedAmmoMags(targetAmmoId);
-        player.PrintToChat($"\x04[Ammo]\x01 Loaded {def.Name} with {tierLabel} ({toLoad}/{maxClip} rds, {remMags} spare mag{(remMags == 1 ? "" : "s")}).");
+        int remRds = inv.CountCarriedAmmoRounds(targetAmmoId);
+        string remMagsStr = remRds % maxClip == 0 ? $"{remRds / maxClip}" : $"{(float)remRds / maxClip:0.0}";
+        player.PrintToChat($"\x04[Ammo]\x01 Loaded {def.Name} with {tierLabel} ({toLoad}/{maxClip} rds, {remRds} reserve / {remMagsStr} mags).");
         Log($"AMMO_SWITCH steam={player.SteamID} gun={def.Id} cal={cal.Id} -> {targetTier} loaded={toLoad} returnedOld={oldClip}");
     }
 
@@ -959,8 +970,10 @@ public sealed partial class ItemSpawner
             double roll = rng.NextDouble();
             tier = roll < 0.45 ? AmmoTier.Lv3 : (roll < 0.82 ? AmmoTier.Lv4 : AmmoTier.Lv5);
         }
-        int cap = cal.DefaultMagSize;
-        return (BuildAmmoSpec(cal.Id, tier, cap), cap, cap);
+        ItemSelection spec = BuildAmmoSpec(cal.Id, tier);
+        int maxStack = PlayerBlockInventory.GetAmmoMaxStack(spec.Id);
+        int rds = cal.SingleStandardTier ? rng.Next(5, 16) : rng.Next(15, 46);
+        return (spec, Math.Min(rds, maxStack), maxStack);
     }
 
     private void CmdGiveAmmo(CCSPlayerController? player, CommandInfo cmd)
@@ -1005,8 +1018,9 @@ public sealed partial class ItemSpawner
         }
 
         PlayerBlockInventory inv = GetInventory(player);
-        int placed = inv.TryAddAmmoMags(BuildAmmoSpec(cal.Id, tier, magSize), mags, magSize);
+        int totalRds = mags * magSize;
+        int placed = inv.TryAddAmmoRounds(BuildAmmoSpec(cal.Id, tier), totalRds);
         SyncPlayerAmmo(player);
-        player.PrintToChat($"\x04[Ammo]\x01 Added {placed}x {FormatTierChatTag(cal, tier)} {cal.DisplayName} mag ({magSize} rds each, non-stacking).");
+        player.PrintToChat($"\x04[Ammo]\x01 Added {placed}x {FormatTierChatTag(cal, tier)} {cal.DisplayName} rounds (stack max {PlayerBlockInventory.GetAmmoMaxStack(GetAmmoItemId(cal.Id, tier))}).");
     }
 }

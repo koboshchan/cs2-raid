@@ -18,7 +18,7 @@ using CounterStrikeSharp.API.Modules.Utils;
 public sealed partial class ItemSpawner : BasePlugin
 {
     public override string ModuleName => "ItemSpawner";
-    public override string ModuleVersion => "1.7.1-df-ballistics";
+    public override string ModuleVersion => "1.7.2-ammo-stack-split";
     public override string ModuleAuthor => "koboshchan";
     private bool pluginUnloaded;
 
@@ -59,6 +59,8 @@ public sealed partial class ItemSpawner : BasePlugin
         public required uint PlayerRaw;
         public float OpenedAt;
         public int? SelectedItemInstanceId;
+        public int? SplitItemInstanceId;
+        public int SplitTakeAmount;
         public string StatusMessage = "Click any item to select, then click any empty cell to move.";
     }
 
@@ -1367,6 +1369,47 @@ public sealed partial class ItemSpawner : BasePlugin
 
         PlayerBlockInventory inv = GetInventory(player);
 
+        // 0. Split Ammo Modal controls (active whenever SplitItemInstanceId is open)
+        if (session.SplitItemInstanceId.HasValue)
+        {
+            GridItemInstance? spItem = inv.FindByInstanceId(session.SplitItemInstanceId.Value);
+            if (spItem == null || !PlayerBlockInventory.IsAmmo(spItem) || spItem.MagRounds < 2 || id == "sp_cancel" || id == "sp_dim")
+            {
+                session.SplitItemInstanceId = null;
+                RenderInventoryUi(invHud, player, session);
+                return;
+            }
+            int maxTake = spItem.MagRounds - 1;
+            if (id.StartsWith("sp_t_", StringComparison.Ordinal) && int.TryParse(id.Substring(5), out int tick) && tick >= 1 && tick <= 20)
+            {
+                int mapped = tick == 1 ? 1 : (tick == 20 ? maxTake : Math.Clamp((int)Math.Round(spItem.MagRounds * (tick / 20.0)), 1, maxTake));
+                session.SplitTakeAmount = mapped;
+                RenderInventoryUi(invHud, player, session);
+                return;
+            }
+            switch (id)
+            {
+                case "sp_m10": session.SplitTakeAmount = Math.Clamp(session.SplitTakeAmount - 10, 1, maxTake); break;
+                case "sp_m5":  session.SplitTakeAmount = Math.Clamp(session.SplitTakeAmount - 5, 1, maxTake); break;
+                case "sp_m1":  session.SplitTakeAmount = Math.Clamp(session.SplitTakeAmount - 1, 1, maxTake); break;
+                case "sp_half":session.SplitTakeAmount = Math.Clamp(spItem.MagRounds / 2, 1, maxTake); break;
+                case "sp_p1":  session.SplitTakeAmount = Math.Clamp(session.SplitTakeAmount + 1, 1, maxTake); break;
+                case "sp_p5":  session.SplitTakeAmount = Math.Clamp(session.SplitTakeAmount + 5, 1, maxTake); break;
+                case "sp_p10": session.SplitTakeAmount = Math.Clamp(session.SplitTakeAmount + 10, 1, maxTake); break;
+                case "sp_confirm":
+                    if (inv.TrySplitAmmoStack(spItem, session.SplitTakeAmount, out GridItemInstance? created, out string spMsg))
+                    {
+                        if (created != null) session.SelectedItemInstanceId = created.InstanceId;
+                        SyncPlayerAmmo(player);
+                    }
+                    session.StatusMessage = spMsg;
+                    session.SplitItemInstanceId = null;
+                    break;
+            }
+            RenderInventoryUi(invHud, player, session);
+            return;
+        }
+
         // 1. Grid item clicks (pkt_i_0, rig_i_0, saf_i_0, bag_i_0)
         string[] parts = id.Split('_');
         if (parts.Length == 3 && parts[1] == "i" && int.TryParse(parts[2], out int idx))
@@ -1375,8 +1418,27 @@ public sealed partial class ItemSpawner : BasePlugin
             if (cont != null && idx >= 0 && idx < cont.Items.Count)
             {
                 GridItemInstance clicked = cont.Items[idx];
+                // Clicking another matching ammo stack while an ammo stack is selected merges them (up to 60, or 20 for AWP)!
+                if (session.SelectedItemInstanceId.HasValue && session.SelectedItemInstanceId.Value != clicked.InstanceId)
+                {
+                    GridItemInstance? prevSel = inv.FindByInstanceId(session.SelectedItemInstanceId.Value);
+                    if (prevSel != null && PlayerBlockInventory.IsAmmo(prevSel) && PlayerBlockInventory.IsAmmo(clicked) &&
+                        string.Equals(prevSel.Spec.Id, clicked.Spec.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (inv.TryMergeAmmoStacks(prevSel, clicked, out string mergeMsg))
+                        {
+                            session.SelectedItemInstanceId = clicked.InstanceId;
+                            session.StatusMessage = mergeMsg;
+                            SyncPlayerAmmo(player);
+                            RenderInventoryUi(invHud, player, session);
+                            return;
+                        }
+                    }
+                }
                 session.SelectedItemInstanceId = clicked.InstanceId;
-                session.StatusMessage = $"Selected {clicked.Spec.DisplayName} ({clicked.W}x{clicked.H}). Click any empty cell to move.";
+                session.StatusMessage = PlayerBlockInventory.IsAmmo(clicked)
+                    ? $"Selected {clicked.Spec.DisplayName} ({clicked.MagRounds}/{PlayerBlockInventory.GetAmmoMaxStack(clicked.Spec.Id)} rds). Click SPLIT STACK or click a matching stack to merge."
+                    : $"Selected {clicked.Spec.DisplayName} ({clicked.W}x{clicked.H}). Click any empty cell to move.";
                 RenderInventoryUi(invHud, player, session);
                 return;
             }
@@ -1429,6 +1491,19 @@ public sealed partial class ItemSpawner : BasePlugin
                 {
                     inv.TryRotate(sel, out string msg);
                     session.StatusMessage = msg;
+                }
+                else if (id == "act_split")
+                {
+                    if (PlayerBlockInventory.IsAmmo(sel) && sel.MagRounds >= 2)
+                    {
+                        session.SplitItemInstanceId = sel.InstanceId;
+                        session.SplitTakeAmount = Math.Clamp(sel.MagRounds / 2, 1, sel.MagRounds - 1);
+                        session.StatusMessage = $"Splitting {sel.Spec.DisplayName} ({sel.MagRounds} rds)...";
+                    }
+                    else
+                    {
+                        session.StatusMessage = "Select an ammo stack with at least 2 rounds to split.";
+                    }
                 }
                 else if (id == "act_equip_gun")
                 {
@@ -1667,18 +1742,21 @@ public sealed partial class ItemSpawner : BasePlugin
         if (selItem != null)
         {
             int qCls = RarityStyle.ClampQualityClass(selItem.Spec.Quality);
+            bool isAmmoSel = PlayerBlockInventory.IsAmmo(selItem);
             for (int q = 1; q <= 6; q++) SetCls("InvInspector", "Q" + q, qCls == q);
+            SetCls("InvInspector", "AmmoSel", isAmmoSel);
             SetIconCls("InvInspector", selItem.Spec.IconClass);
             SetText("sel_rarity", RarityStyle.TierLabel(selItem.Spec.Quality));
             SetText("sel_loc", "IN " + inv.GetContainer(selItem.Container).DisplayName);
-            string selTitle = PlayerBlockInventory.IsAmmo(selItem)
-                ? $"{selItem.Spec.DisplayName} ({selItem.MagRounds}/{selItem.MagCapacity} rds)"
+            string selTitle = isAmmoSel
+                ? $"{selItem.Spec.DisplayName} ({selItem.MagRounds}/{PlayerBlockInventory.GetAmmoMaxStack(selItem.Spec.Id)} rds)"
                 : (selItem.Quantity > 1 ? $"{selItem.Spec.DisplayName} (x{selItem.Quantity})" : selItem.Spec.DisplayName);
             SetText("sel_name", selTitle);
             SetText("sel_val", "$" + selItem.EffectiveValue().ToString("N0"));
-            SetText("sel_weight", $"{selItem.Spec.WeightKg * Math.Max(1, selItem.Quantity):0.0} kg");
+            SetText("sel_weight", $"{selItem.EffectiveWeight():0.0} kg");
             SetText("sel_size", $"{selItem.W} x {selItem.H}");
             SetCls("act_rotate", "Dis", selItem.W == selItem.H);
+            SetCls("act_split", "Dis", !isAmmoSel || selItem.MagRounds < 2);
             SetCls("act_safe", "Dis", PlayerBlockInventory.IsStashedGun(selItem));
             SetCls("act_drop", "Dis", false);
             SetCls("act_equip_gun", "Dis", !PlayerBlockInventory.IsStashedGun(selItem));
@@ -1686,6 +1764,7 @@ public sealed partial class ItemSpawner : BasePlugin
         else
         {
             for (int q = 1; q <= 6; q++) SetCls("InvInspector", "Q" + q, false);
+            SetCls("InvInspector", "AmmoSel", false);
             SetIconCls("InvInspector", null);
             SetText("sel_rarity", "READY");
             SetText("sel_loc", "NO SELECTION");
@@ -1694,9 +1773,33 @@ public sealed partial class ItemSpawner : BasePlugin
             SetText("sel_weight", "—");
             SetText("sel_size", "—");
             SetCls("act_rotate", "Dis", true);
+            SetCls("act_split", "Dis", true);
             SetCls("act_safe", "Dis", true);
             SetCls("act_drop", "Dis", true);
             SetCls("act_equip_gun", "Dis", true);
+        }
+
+        // Render Split Ammo Slider Modal when open
+        GridItemInstance? spTarget = session.SplitItemInstanceId.HasValue
+            ? inv.FindByInstanceId(session.SplitItemInstanceId.Value)
+            : null;
+        if (spTarget != null && PlayerBlockInventory.IsAmmo(spTarget) && spTarget.MagRounds >= 2)
+        {
+            int take = Math.Clamp(session.SplitTakeAmount, 1, spTarget.MagRounds - 1);
+            session.SplitTakeAmount = take;
+            int keep = spTarget.MagRounds - take;
+            int step = Math.Clamp((int)Math.Round(take * 20.0 / spTarget.MagRounds), 1, 19);
+            SetCls(InventoryRootId, "SplitOpen", true);
+            SetText("sp_item", $"{spTarget.Spec.DisplayName}  ({spTarget.MagRounds} RDS)");
+            SetText("sp_keep", $"{keep} RDS");
+            SetText("sp_take", $"{take} RDS");
+            for (int s = 0; s <= 20; s++)
+                SetCls("SplitBox", "Sp" + s, s == step);
+        }
+        else
+        {
+            session.SplitItemInstanceId = null;
+            SetCls(InventoryRootId, "SplitOpen", false);
         }
         SetText("inv_status", session.StatusMessage);
     }
