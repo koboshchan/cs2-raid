@@ -40,8 +40,10 @@ public sealed partial class ItemSpawner
         public int W;
         public int H;
         public int Quantity = 1;
+        public int MagRounds = 0;
+        public int MagCapacity = 0;
         public int StashedClip1 = -1;
-        public AmmoTier StashedAmmoTier = AmmoTier.Gold;
+        public AmmoTier StashedAmmoTier = AmmoTier.Lv4;
         public bool Revealed;
         public bool Claimed;
     }
@@ -533,24 +535,22 @@ public sealed partial class ItemSpawner
             {
                 foreach (GridItemInstance gi in src.Items)
                 {
-                    int qty = Math.Max(1, gi.Quantity);
-                    for (int q = 0; q < qty; q++)
+                    inst.Items.Add(new ContainerItemSlot
                     {
-                        inst.Items.Add(new ContainerItemSlot
-                        {
-                            SlotUid = inst.NextSlotUid++,
-                            Spec = gi.Spec,
-                            Section = src.Kind,
-                            X = gi.X,
-                            Y = gi.Y,
-                            W = gi.W,
-                            H = gi.H,
-                            Quantity = gi.Quantity,
-                            StashedClip1 = gi.StashedClip1,
-                            StashedAmmoTier = gi.StashedAmmoTier,
-                            Revealed = false,
-                        });
-                    }
+                        SlotUid = inst.NextSlotUid++,
+                        Spec = gi.Spec,
+                        Section = src.Kind,
+                        X = gi.X,
+                        Y = gi.Y,
+                        W = gi.W,
+                        H = gi.H,
+                        Quantity = Math.Max(1, gi.Quantity),
+                        MagRounds = gi.MagRounds,
+                        MagCapacity = gi.MagCapacity,
+                        StashedClip1 = gi.StashedClip1,
+                        StashedAmmoTier = gi.StashedAmmoTier,
+                        Revealed = false,
+                    });
                 }
             }
             CopySection(sourceInv.Pockets);
@@ -670,7 +670,7 @@ public sealed partial class ItemSpawner
             int ammoDrops = inst.Def.Id.Contains("ammo", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
             for (int a = 0; a < ammoDrops && inst.Items.Count < MaxContainerUiSlots; a++)
             {
-                var (ammoSpec, ammoQty) = RollRandomAmmoLoot(rng);
+                var (ammoSpec, magRds, magCap) = RollRandomAmmoLoot(rng);
                 if (TryPlace(ammoSpec, out int ax, out int ay, out int aw, out int ah))
                 {
                     inst.Items.Add(new ContainerItemSlot
@@ -678,7 +678,9 @@ public sealed partial class ItemSpawner
                         SlotUid = inst.NextSlotUid++,
                         Spec = ammoSpec,
                         X = ax, Y = ay, W = aw, H = ah,
-                        Quantity = ammoQty,
+                        Quantity = 1,
+                        MagRounds = magRds,
+                        MagCapacity = magCap,
                         Revealed = false,
                     });
                 }
@@ -1017,7 +1019,7 @@ public sealed partial class ItemSpawner
             int py = Math.Clamp(cy, 0, Math.Max(0, dst.Rows - th));
             if (dst.CanPlace(px, py, tw, th))
             {
-                placed = inv.TryAddAt(slot.Spec, kind, px, py, tw, th, slot.Quantity);
+                placed = inv.TryAddAt(slot.Spec, kind, px, py, tw, th, slot.Quantity, slot.MagRounds, slot.MagCapacity);
                 if (placed != null)
                 {
                     placed.StashedClip1 = slot.StashedClip1;
@@ -1030,7 +1032,9 @@ public sealed partial class ItemSpawner
         placed = inv.TryAddTo(slot.Spec, kind);
         if (placed != null)
         {
-            placed.Quantity = Math.Max(1, slot.Quantity);
+            placed.Quantity = PlayerBlockInventory.IsAmmoId(slot.Spec.Id) ? 1 : Math.Max(1, slot.Quantity);
+            placed.MagRounds = slot.MagRounds;
+            placed.MagCapacity = slot.MagCapacity;
             placed.StashedClip1 = slot.StashedClip1;
             placed.StashedAmmoTier = slot.StashedAmmoTier;
         }
@@ -1315,7 +1319,7 @@ public sealed partial class ItemSpawner
                     if (session.SelectedSlotUid == slot.SlotUid)
                     {
                         slot.Claimed = true;
-                        GridItemInstance? added = inv.TryAutoAdd(slot.Spec, slot.Quantity);
+                        GridItemInstance? added = inv.TryAutoAdd(slot.Spec, slot.Quantity, slot.MagRounds, slot.MagCapacity);
                         if (added != null)
                         {
                             if (PlayerBlockInventory.IsStashedGun(added))
@@ -1358,7 +1362,7 @@ public sealed partial class ItemSpawner
                 {
                     // Second click quick-loots directly into inventory!
                     slot.Claimed = true;
-                    GridItemInstance? added = inv.TryAutoAdd(slot.Spec, slot.Quantity);
+                    GridItemInstance? added = inv.TryAutoAdd(slot.Spec, slot.Quantity, slot.MagRounds, slot.MagCapacity);
                     if (added != null)
                     {
                         if (PlayerBlockInventory.IsStashedGun(added))
@@ -1503,9 +1507,12 @@ public sealed partial class ItemSpawner
                     SetCls(pid, "Rot", gi.W != gi.Spec.GridW);
                     SetQualityExclusive(pid, RarityStyle.ClampQualityClass(gi.Spec.Quality));
                     SetIconCls(pid, gi.Spec.IconClass);
-                    SetText(pid + "_name", gi.Quantity > 1 ? $"{gi.Spec.DisplayName} x{gi.Quantity}" : gi.Spec.DisplayName);
+                    string giLabel = PlayerBlockInventory.IsAmmo(gi)
+                        ? $"{gi.Spec.DisplayName} ({gi.MagRounds}r)"
+                        : (gi.Quantity > 1 ? $"{gi.Spec.DisplayName} x{gi.Quantity}" : gi.Spec.DisplayName);
+                    SetText(pid + "_name", giLabel);
                     SetText(pid + "_tag", gi.Spec.CategoryTag);
-                    SetText(pid + "_val", RarityStyle.FormatCompactValue(gi.Spec.Value * gi.Quantity));
+                    SetText(pid + "_val", RarityStyle.FormatCompactValue(gi.EffectiveValue()));
                     SetCls(pid, "Sel", session.SelectedInvUid == gi.InstanceId);
                     SetCls(pid, "show", true);
                 }
@@ -1543,9 +1550,15 @@ public sealed partial class ItemSpawner
                     SetCls(pid, "Searching", false);
                     SetQualityExclusive(pid, RarityStyle.ClampQualityClass(it.Spec.Quality));
                     SetIconCls(pid, it.Spec.IconClass);
-                    SetText(pid + "_name", it.Quantity > 1 ? $"{it.Spec.DisplayName} x{it.Quantity}" : it.Spec.DisplayName);
+                    string itLabel = PlayerBlockInventory.IsAmmoId(it.Spec.Id) && it.MagRounds > 0
+                        ? $"{it.Spec.DisplayName} ({it.MagRounds}r)"
+                        : (it.Quantity > 1 ? $"{it.Spec.DisplayName} x{it.Quantity}" : it.Spec.DisplayName);
+                    int itVal = (PlayerBlockInventory.IsAmmoId(it.Spec.Id) && it.MagCapacity > 0)
+                        ? Math.Max(1, (int)Math.Round(it.Spec.Value * (double)it.MagRounds / it.MagCapacity))
+                        : it.Spec.Value * Math.Max(1, it.Quantity);
+                    SetText(pid + "_name", itLabel);
                     SetText(pid + "_tag", it.Spec.CategoryTag);
-                    SetText(pid + "_val", RarityStyle.FormatCompactValue(it.Spec.Value * it.Quantity));
+                    SetText(pid + "_val", RarityStyle.FormatCompactValue(itVal));
                     SetCls(pid, "Sel", session.SelectedSlotUid == it.SlotUid);
                 }
                 else

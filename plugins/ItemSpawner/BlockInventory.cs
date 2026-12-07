@@ -12,9 +12,10 @@ public enum GridContainerKind
 
 public enum AmmoTier
 {
-    Purple = 0,   // Q4 — 90% damage
-    Gold = 1,     // Q5 — 110% damage
-    Standard = 2, // AWP .338 Lapua — 100% normal CS2 damage
+    Lv3 = 3, // Q3 Blue
+    Lv4 = 4, // Q4 Purple
+    Lv5 = 5, // Q5 Gold
+    Lv6 = 6, // Q6 Red (AWP .338 Lapua Mag AP)
 }
 
 public sealed class GridItemInstance
@@ -27,9 +28,22 @@ public sealed class GridItemInstance
     public int W { get; set; }
     public int H { get; set; }
     public int Quantity { get; set; } = 1;
+    // Non-stacking magazine ammo: each 1x1 item is 1 magazine holding 1..MagCapacity rounds
+    public int MagRounds { get; set; } = 0;
+    public int MagCapacity { get; set; } = 0;
     // For stashed firearms in Backpack (6x9): preserves exact loaded bullets & tier
     public int StashedClip1 { get; set; } = -1;
-    public AmmoTier StashedAmmoTier { get; set; } = AmmoTier.Gold;
+    public AmmoTier StashedAmmoTier { get; set; } = AmmoTier.Lv4;
+
+    public int EffectiveValue()
+    {
+        if (PlayerBlockInventory.IsAmmo(this) && MagCapacity > 0)
+        {
+            if (MagRounds <= 0) return 0;
+            return Math.Max(1, (int)Math.Round(Spec.Value * (double)MagRounds / MagCapacity));
+        }
+        return Spec.Value * Math.Max(1, Quantity);
+    }
 }
 
 public sealed class GridContainer
@@ -63,8 +77,8 @@ public sealed class GridContainer
 
     public int TotalCells => Cols * Rows;
     public int UsedCells => Items.Sum(i => i.W * i.H);
-    public int TotalValue => Items.Sum(i => i.Spec.Value * i.Quantity);
-    public float TotalWeight => Items.Sum(i => i.Spec.WeightKg * i.Quantity);
+    public int TotalValue => Items.Sum(i => i.EffectiveValue());
+    public float TotalWeight => Items.Sum(i => i.Spec.WeightKg * Math.Max(1, i.Quantity));
 
     public bool CanPlace(int x, int y, int w, int h, int ignoreInstanceId = -1)
     {
@@ -189,18 +203,11 @@ public sealed class PlayerBlockInventory
     public static bool IsStashedGunId(string? id) =>
         !string.IsNullOrEmpty(id) && id.StartsWith("gun_", StringComparison.OrdinalIgnoreCase);
 
-    public static int GetAmmoMaxStack(string ammoItemId)
-    {
-        if (ammoItemId.Contains("338mag", StringComparison.OrdinalIgnoreCase) ||
-            ammoItemId.Contains("_12g_", StringComparison.OrdinalIgnoreCase))
-            return 30;
-        return 60;
-    }
-
     /// <summary>
-    /// Counts rounds of a specific ammo item ID across Pockets + Tactical Belt + Backpack (NOT Safe Box).
+    /// Counts total carried rounds of a specific ammo item ID across Pockets + Tactical Belt + Backpack (NOT Safe Box).
+    /// Each non-stacking 1x1 magazine item holds 1..MagCapacity rounds in MagRounds.
     /// </summary>
-    public int CountCarriedAmmo(string ammoItemId)
+    public int CountCarriedAmmoRounds(string ammoItemId)
     {
         int total = 0;
         foreach (GridContainer c in new[] { Pockets, ChestRig, Backpack })
@@ -208,41 +215,41 @@ public sealed class PlayerBlockInventory
             foreach (GridItemInstance it in c.Items)
             {
                 if (string.Equals(it.Spec.Id, ammoItemId, StringComparison.OrdinalIgnoreCase))
-                    total += Math.Max(0, it.Quantity);
+                    total += Math.Max(0, it.MagRounds);
             }
         }
         return total;
     }
 
-    public int TryAddAmmo(ItemSelection ammoSpec, int rounds)
+    /// <summary>
+    /// Counts how many non-stacking 1x1 magazine items of a specific ammo ID are carried (Pockets + Belt + Backpack).
+    /// </summary>
+    public int CountCarriedAmmoMags(string ammoItemId)
     {
-        if (rounds <= 0) return 0;
-        int maxStack = GetAmmoMaxStack(ammoSpec.Id);
-        int remaining = rounds;
-        GridContainer[] order = new[] { Pockets, ChestRig, Backpack };
-
-        // 1) Top up existing matching stacks first
-        foreach (GridContainer c in order)
+        int count = 0;
+        foreach (GridContainer c in new[] { Pockets, ChestRig, Backpack })
         {
             foreach (GridItemInstance it in c.Items)
             {
-                if (remaining <= 0) break;
-                if (!string.Equals(it.Spec.Id, ammoSpec.Id, StringComparison.OrdinalIgnoreCase)) continue;
-                int room = maxStack - it.Quantity;
-                if (room <= 0) continue;
-                int add = Math.Min(room, remaining);
-                it.Quantity += add;
-                remaining -= add;
+                if (string.Equals(it.Spec.Id, ammoItemId, StringComparison.OrdinalIgnoreCase) && it.MagRounds > 0)
+                    count++;
             }
         }
+        return count;
+    }
 
-        // 2) Allocate new 1x1 stacks for leftover rounds
-        foreach (GridContainer c in order)
+    /// <summary>
+    /// Adds ONE non-stacking 1x1 magazine item into Pockets -> Tactical Belt -> Backpack (NEVER stacks).
+    /// </summary>
+    public GridItemInstance? TryAddAmmoMag(ItemSelection ammoSpec, int rounds, int magCapacity)
+    {
+        if (rounds <= 0) return null;
+        int cap = Math.Max(rounds, magCapacity);
+        foreach (GridContainer c in new[] { Pockets, ChestRig, Backpack })
         {
-            while (remaining > 0 && c.TryFindSpot(1, 1, out int x, out int y, out int w, out int h))
+            if (c.TryFindSpot(1, 1, out int x, out int y, out int w, out int h))
             {
-                int stackAmt = Math.Min(maxStack, remaining);
-                c.Items.Add(new GridItemInstance
+                GridItemInstance inst = new()
                 {
                     InstanceId = nextInstanceId++,
                     Spec = ammoSpec,
@@ -251,31 +258,61 @@ public sealed class PlayerBlockInventory
                     Y = y,
                     W = w,
                     H = h,
-                    Quantity = stackAmt,
-                });
-                remaining -= stackAmt;
+                    Quantity = 1,
+                    MagRounds = rounds,
+                    MagCapacity = cap,
+                };
+                c.Items.Add(inst);
+                return inst;
             }
         }
-
-        return rounds - remaining;
+        return null;
     }
 
-    public int TryConsumeAmmo(string ammoItemId, int rounds)
+    /// <summary>
+    /// Adds N non-stacking 1x1 full magazines (each occupies its own 1x1 cell). Returns mags placed.
+    /// </summary>
+    public int TryAddAmmoMags(ItemSelection ammoSpec, int magCount, int magSize)
+    {
+        if (magCount <= 0 || magSize <= 0) return 0;
+        int placed = 0;
+        for (int i = 0; i < magCount; i++)
+        {
+            if (TryAddAmmoMag(ammoSpec, magSize, magSize) != null)
+                placed++;
+            else
+                break;
+        }
+        return placed;
+    }
+
+    /// <summary>
+    /// Consumes rounds from carried non-stacking magazines (Backpack -> Belt -> Pockets, smallest partial mag first).
+    /// Removes magazines cleanly once MagRounds hits 0.
+    /// </summary>
+    public int TryConsumeAmmoRounds(string ammoItemId, int rounds)
     {
         if (rounds <= 0) return 0;
         int remaining = rounds;
-        // Consume from Backpack first, then ChestRig, then Pockets
         foreach (GridContainer c in new[] { Backpack, ChestRig, Pockets })
         {
-            for (int i = c.Items.Count - 1; i >= 0 && remaining > 0; i--)
+            while (remaining > 0)
             {
-                GridItemInstance it = c.Items[i];
-                if (!string.Equals(it.Spec.Id, ammoItemId, StringComparison.OrdinalIgnoreCase)) continue;
-                int take = Math.Min(it.Quantity, remaining);
-                it.Quantity -= take;
+                GridItemInstance? target = null;
+                foreach (GridItemInstance it in c.Items)
+                {
+                    if (!string.Equals(it.Spec.Id, ammoItemId, StringComparison.OrdinalIgnoreCase) || it.MagRounds <= 0)
+                        continue;
+                    if (target == null || it.MagRounds < target.MagRounds)
+                        target = it;
+                }
+                if (target == null) break;
+
+                int take = Math.Min(target.MagRounds, remaining);
+                target.MagRounds -= take;
                 remaining -= take;
-                if (it.Quantity <= 0)
-                    c.Items.RemoveAt(i);
+                if (target.MagRounds <= 0)
+                    c.Items.Remove(target);
             }
         }
         return rounds - remaining;
@@ -376,11 +413,14 @@ public sealed class PlayerBlockInventory
         return null;
     }
 
-    public GridItemInstance? TryAddAt(ItemSelection spec, GridContainerKind kind, int x, int y, int w, int h, int quantity = 1)
+    public GridItemInstance? TryAddAt(ItemSelection spec, GridContainerKind kind, int x, int y, int w, int h, int quantity = 1, int magRounds = 0, int magCapacity = 0)
     {
         if (kind == GridContainerKind.SafeBox && IsStashedGunId(spec.Id)) return null;
         GridContainer c = GetContainer(kind);
         if (!c.CanPlace(x, y, w, h)) return null;
+        bool isAmmo = IsAmmoId(spec.Id);
+        int rounds = isAmmo ? Math.Max(1, magRounds > 0 ? magRounds : quantity) : 0;
+        int cap = isAmmo ? Math.Max(rounds, magCapacity > 0 ? magCapacity : rounds) : 0;
         GridItemInstance inst = new()
         {
             InstanceId = nextInstanceId++,
@@ -390,7 +430,9 @@ public sealed class PlayerBlockInventory
             Y = y,
             W = w,
             H = h,
-            Quantity = Math.Max(1, quantity),
+            Quantity = isAmmo ? 1 : Math.Max(1, quantity),
+            MagRounds = rounds,
+            MagCapacity = cap,
         };
         c.Items.Add(inst);
         return inst;
@@ -418,21 +460,14 @@ public sealed class PlayerBlockInventory
         return null;
     }
 
-    public GridItemInstance? TryAutoAdd(ItemSelection spec, int quantity = 1)
+    public GridItemInstance? TryAutoAdd(ItemSelection spec, int quantity = 1, int magRounds = 0, int magCapacity = 0)
     {
         int qty = Math.Max(1, quantity);
         if (IsAmmoId(spec.Id))
         {
-            int added = TryAddAmmo(spec, qty);
-            if (added > 0)
-            {
-                foreach (GridContainer c in new[] { Pockets, ChestRig, Backpack })
-                {
-                    GridItemInstance? found = c.Items.LastOrDefault(i => string.Equals(i.Spec.Id, spec.Id, StringComparison.OrdinalIgnoreCase));
-                    if (found != null) return found;
-                }
-            }
-            return null;
+            int rds = magRounds > 0 ? magRounds : qty;
+            int cap = magCapacity > 0 ? magCapacity : rds;
+            return TryAddAmmoMag(spec, rds, cap);
         }
 
         GridContainer[] order = IsStashedGunId(spec.Id)
@@ -580,7 +615,7 @@ public sealed class PlayerBlockInventory
         List<GridItemInstance> snapshot = c.Items
             .OrderByDescending(i => i.W * i.H)
             .ThenByDescending(i => i.Spec.Quality)
-            .ThenByDescending(i => i.Spec.Value)
+            .ThenByDescending(i => i.EffectiveValue())
             .ToList();
         c.Items.Clear();
         foreach (GridItemInstance item in snapshot)

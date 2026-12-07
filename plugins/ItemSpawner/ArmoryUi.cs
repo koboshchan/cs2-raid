@@ -61,9 +61,10 @@ public sealed partial class ItemSpawner
         new("deagle",        "Desert Eagle",    "weapon_deagle",        "pistol",   610,   7,  77, "357_50", 2, 1),
         new("elite",         "Dual Berettas",   "weapon_elite",         "pistol",   610,  30, 270, "9x19",   2, 2),
         new("revolver",      "R8 Revolver",     "weapon_revolver",      "pistol",   485,   8,  88, "357_50", 2, 1),
-        // CS2 Armor (Official DF Q4 Vest + D6 Helmet at 100:1)
-        new("kevlar",        "Kevlar Vest",     "item_kevlar",          "armor",    545,   0,   0, "",       0, 0),
-        new("armor_helmet",  "Kevlar + Helmet", "item_assaultsuit",     "armor",    920,   0,   0, "",       0, 0),
+        // Delta Force Armor Tiers (Lv4 Purple 100 DUR, Lv5 Gold 125 DUR, Lv6 Red 150 DUR)
+        new("armor_lv4",     "Lv4 Purple Armor","item_assaultsuit",     "armor",    920,   0,   0, "",       0, 0),
+        new("armor_lv5",     "Lv5 Gold Armor",  "item_assaultsuit",     "armor",   1650,   0,   0, "",       0, 0),
+        new("armor_lv6",     "Lv6 Red Armor",   "item_assaultsuit",     "armor",   2850,   0,   0, "",       0, 0),
     };
 
     private static readonly Dictionary<string, ArmoryItemDef> ArmoryById =
@@ -82,16 +83,16 @@ public sealed partial class ItemSpawner
     private sealed class ArmoryCart
     {
         public string ActiveTab = "TabRif"; // TabRif, TabMid, TabPis
-        public AmmoTier SelectedAmmoTier = AmmoTier.Gold; // Purple (90%) or Gold (110%)
+        public AmmoTier SelectedAmmoTier = AmmoTier.Lv4; // Lv3 Blue, Lv4 Purple, Lv5 Gold
         public string? Primary1;
         public string? Primary2;
         public string? Sidearm;
-        public string? Armor; // "kevlar" or "armor_helmet"
+        public string? Armor; // "armor_lv4", "armor_lv5", "armor_lv6"
         public int Pri1Mags = 2;
         public int Pri2Mags = 2;
         public int SidearmMags = 2;
         public int MediShots = 2;
-        public string Message = "Select weapons, armor, caliber ammo & Enhanced Injectors.";
+        public string Message = "Select weapons, Lv4-6 armor, per-mag ammo & Enhanced Injectors.";
 
         public ArmoryCart Clone() => new()
         {
@@ -121,11 +122,10 @@ public sealed partial class ItemSpawner
         public int SupplyCost()
         {
             int c = MediShots * MediShotUnitPrice;
-            static int AmmoPackCost(string? wid, int packs)
+            int AmmoPackCost(string? wid, int packs)
             {
                 if (wid == null || packs <= 0 || !ArmoryById.TryGetValue(wid, out var d)) return 0;
-                AmmoCaliberDef? cal = GetCaliberForDef(d);
-                return cal != null ? packs * d.MagSize * cal.PricePerRound : packs * d.MagPrice;
+                return packs * GetAmmoMagPrice(d, SelectedAmmoTier);
             }
             c += AmmoPackCost(Primary1, Pri1Mags);
             c += AmmoPackCost(Primary2, Pri2Mags);
@@ -387,7 +387,8 @@ public sealed partial class ItemSpawner
                 {
                     Primary1 = "ak47",
                     Sidearm = "deagle",
-                    Armor = "armor_helmet",
+                    Armor = "armor_lv4",
+                    SelectedAmmoTier = AmmoTier.Lv4,
                     Pri1Mags = 2,
                     SidearmMags = 2,
                     MediShots = 2,
@@ -526,13 +527,17 @@ public sealed partial class ItemSpawner
 
         switch (id)
         {
-            case "ammo_tier_p":
-                cart.SelectedAmmoTier = AmmoTier.Purple;
-                cart.Message = "Selected PURPLE Q4 ammo (90% DMG) for non-AWP weapons.";
+            case "ammo_tier_3":
+                cart.SelectedAmmoTier = AmmoTier.Lv3;
+                cart.Message = "Selected LV3 BLUE ammo (budget tier, non-stacking 1x1 mags).";
                 break;
-            case "ammo_tier_g":
-                cart.SelectedAmmoTier = AmmoTier.Gold;
-                cart.Message = "Selected GOLD Q5 ammo (110% DMG) for non-AWP weapons.";
+            case "ammo_tier_4":
+                cart.SelectedAmmoTier = AmmoTier.Lv4;
+                cart.Message = "Selected LV4 PURPLE ammo (standard AP tier, non-stacking 1x1 mags).";
+                break;
+            case "ammo_tier_5":
+                cart.SelectedAmmoTier = AmmoTier.Lv5;
+                cart.Message = "Selected LV5 GOLD ammo (high-penetration tier, non-stacking 1x1 mags).";
                 break;
             case "sup_p1_m": cart.Pri1Mags = Math.Max(0, cart.Pri1Mags - 1); break;
             case "sup_p1_p": cart.Pri1Mags = Math.Min(ArmoryMaxBuyMags, cart.Pri1Mags + 1); break;
@@ -775,7 +780,10 @@ public sealed partial class ItemSpawner
             // Reserve ammo lives in inventory stacks (credited automatically by inv.TotalValue!).
             // Credit exact loaded bullets remaining inside the weapon's chamber/magazine!
             AmmoCaliberDef? cal = GetCaliberForDef(def);
-            int loadedBulletCredit = cal != null ? clip1 * cal.PricePerRound : 0;
+            AmmoTier loadedTier = weaponAmmoStates.TryGetValue(w.EntityHandle.Raw, out var wst)
+                ? wst.LoadedTier
+                : (cal != null && cal.SingleStandardTier ? AmmoTier.Lv6 : AmmoTier.Lv4);
+            int loadedBulletCredit = cal != null ? clip1 * GetAmmoRoundPrice(cal, loadedTier) : 0;
             ammoValue += Math.Max(0, loadedBulletCredit);
 
             Log($"EXTRACT_WEAPON steam={player.SteamID} gun={def.Id} price={def.Price} clip={clip1}/{maxClip} loadedAmmoVal={loadedBulletCredit}");
@@ -798,22 +806,30 @@ public sealed partial class ItemSpawner
             return;
 
         CCSPlayerPawn pawn = player.PlayerPawn.Value;
-        // Deliver CS2 Armor directly
+        ApplyDefaultRaidHealth(player);
+
+        // Deliver Delta Force Armor tier (Lv4: 100 dur, Lv5: 125 dur, Lv6: 150 dur + helmet)
         if (cart.Armor != null)
         {
-            pawn.ArmorValue = 100;
-            Utilities.SetStateChanged(pawn, "CCSPlayerPawn", "m_ArmorValue");
-            CCSPlayer_ItemServices? itemSvc = pawn.ItemServices?.As<CCSPlayer_ItemServices>();
-            if (itemSvc != null)
+            var (armorLv, armorDur) = cart.Armor.ToLowerInvariant() switch
             {
-                itemSvc.HasHelmet = string.Equals(cart.Armor, "armor_helmet", StringComparison.OrdinalIgnoreCase);
-            }
+                "armor_lv6" => (6, 150),
+                "armor_lv5" => (5, 125),
+                _ => (4, 100),
+            };
+            SetPlayerArmor(player, armorLv, armorDur);
+        }
+        else
+        {
+            SetPlayerArmor(player, 0, 0);
         }
 
         PlayerBlockInventory inv = GetInventory(player);
-        AmmoTier chosenTier = cart.SelectedAmmoTier == AmmoTier.Purple ? AmmoTier.Purple : AmmoTier.Gold;
+        AmmoTier chosenTier = cart.SelectedAmmoTier is AmmoTier.Lv3 or AmmoTier.Lv4 or AmmoTier.Lv5
+            ? cart.SelectedAmmoTier
+            : AmmoTier.Lv4;
 
-        // Deliver Weapons + Caliber-Linked Inventory Ammo Stacks (exact rounds!)
+        // Deliver Weapons + Non-Stacking 1x1 Caliber Magazines (each mag occupies its own 1x1 cell!)
         void DeliverWeapon(string? wid, int sparePacks)
         {
             if (wid == null || !ArmoryById.TryGetValue(wid, out var def)) return;
@@ -821,15 +837,13 @@ public sealed partial class ItemSpawner
             {
                 AmmoCaliberDef? cal = GetCaliberForDef(def);
                 int boughtPacks = Math.Clamp(sparePacks, 0, ArmoryMaxBuyMags);
-                AmmoTier gunTier = (cal != null && cal.SingleStandardTier) ? AmmoTier.Standard : chosenTier;
+                AmmoTier gunTier = (cal != null && cal.SingleStandardTier) ? AmmoTier.Lv6 : chosenTier;
 
-                // Put bought reserve rounds directly into Pockets / Tactical Belt / Backpack ammo stacks
-                int boughtRounds = boughtPacks * def.MagSize;
-                if (cal != null && boughtRounds > 0)
+                if (cal != null && boughtPacks > 0)
                 {
-                    ItemSelection ammoSpec = BuildAmmoSpec(cal.Id, gunTier);
-                    int addedRounds = inv.TryAddAmmo(ammoSpec, boughtRounds);
-                    Log($"SHOP_AMMO_STACK steam={player.SteamID} gun={def.Id} cal={cal.Id} tier={gunTier} bought={boughtRounds} placed={addedRounds}");
+                    ItemSelection ammoSpec = BuildAmmoSpec(cal.Id, gunTier, def.MagSize);
+                    int placedMags = inv.TryAddAmmoMags(ammoSpec, boughtPacks, def.MagSize);
+                    Log($"SHOP_AMMO_MAGS steam={player.SteamID} gun={def.Id} cal={cal.Id} tier={gunTier} boughtMags={boughtPacks} placedMags={placedMags} magSize={def.MagSize}");
                 }
 
                 player.GiveNamedItem(def.DesignerName);
@@ -968,8 +982,9 @@ public sealed partial class ItemSpawner
         SetCls(ShopRootId, "TabRif", cart.ActiveTab == "TabRif");
         SetCls(ShopRootId, "TabMid", cart.ActiveTab == "TabMid");
         SetCls(ShopRootId, "TabPis", cart.ActiveTab == "TabPis");
-        SetCls(ShopRootId, "AmmoPurple", cart.SelectedAmmoTier == AmmoTier.Purple);
-        SetCls(ShopRootId, "AmmoGold", cart.SelectedAmmoTier != AmmoTier.Purple);
+        SetCls(ShopRootId, "AmmoLv3", cart.SelectedAmmoTier == AmmoTier.Lv3);
+        SetCls(ShopRootId, "AmmoLv4", cart.SelectedAmmoTier == AmmoTier.Lv4);
+        SetCls(ShopRootId, "AmmoLv5", cart.SelectedAmmoTier == AmmoTier.Lv5);
 
         // Tile selection highlights
         foreach (ArmoryItemDef item in ArmoryCatalog)
@@ -1005,16 +1020,22 @@ public sealed partial class ItemSpawner
             if (visible && ArmoryById.TryGetValue(wid!, out var def))
             {
                 AmmoCaliberDef? cal = GetCaliberForDef(def);
-                int rds = mags * def.MagSize;
-                int unitPrice = cal?.PricePerRound ?? 10;
-                int rowCost = rds * unitPrice;
+                AmmoTier effectiveTier = (cal != null && cal.SingleStandardTier) ? AmmoTier.Lv6 : cart.SelectedAmmoTier;
+                int magPrice = GetAmmoMagPrice(def, effectiveTier);
+                int rowCost = mags * magPrice;
                 string calName = cal?.DisplayName ?? "AMMO";
-                string tierStr = (cal != null && cal.SingleStandardTier)
-                    ? "100% DMG"
-                    : (cart.SelectedAmmoTier == AmmoTier.Purple ? "PURPLE 90%" : "GOLD 110%");
-                SetText($"sup_{prefix}_nm", $"{calName}  •  {def.Name}");
-                SetText($"sup_{prefix}_sub", $"{tierStr}  •  ${unitPrice}/rd");
-                SetText($"sup_{prefix}_qty", $"{rds} RDS");
+                string shortName = cal != null ? GetAmmoShortName(cal, effectiveTier) : "";
+                string tierStr = effectiveTier switch
+                {
+                    AmmoTier.Lv3 => "LV3 BLUE",
+                    AmmoTier.Lv4 => "LV4 PURP",
+                    AmmoTier.Lv5 => "LV5 GOLD",
+                    AmmoTier.Lv6 => "LV6 RED",
+                    _ => "LV4",
+                };
+                SetText($"sup_{prefix}_nm", $"{calName} {shortName}");
+                SetText($"sup_{prefix}_sub", $"{tierStr}  •  ${magPrice}/mag ({def.MagSize}r)");
+                SetText($"sup_{prefix}_qty", $"{mags} MAG");
                 SetText($"sup_{prefix}_tot", $"${rowCost:N0}");
             }
         }

@@ -10,31 +10,37 @@ public sealed partial class ItemSpawner
 {
     private const string AmmoWheelHudResource = "panorama/layout/custom_game/raid_ammo_wheel.vxml_c";
     private const string AmmoWheelRootId = "AmmoWheelRoot";
-    private const float ReloadHoldOpenSeconds = 0.25f;
+    private const float ReloadHoldOpenSeconds = 0.22f;
 
-    private const string PurpleAmmoModel = "models/df_items_all/m_d09293145e9223f8.vmdl";
-    private const string GoldAmmoModel = "models/df_items_all/m_b1a54897b7f72e29.vmdl";
-    private const string PurpleAmmoIcon = "IC_m_d09293145e9223f8";
-    private const string GoldAmmoIcon = "IC_m_b1a54897b7f72e29";
+    private const string FallbackAmmoModel = "models/df_ammo/ammo_556x45_q4.vmdl";
 
     private sealed record AmmoCaliberDef(
         string Id,
         string DisplayName,
-        int PricePerRound,
-        int MaxStack,
-        bool SingleStandardTier = false);
+        int DefaultMagSize,
+        int PriceLv3,
+        int PriceLv4,
+        int PriceLv5,
+        string NameLv3,
+        string NameLv4,
+        string NameLv5,
+        bool SingleStandardTier = false,
+        int PriceLv6 = 36,
+        string NameLv6 = "AP");
 
+    // All 9 CS2 calibers mapped to authentic Delta Force Q3 Blue / Q4 Purple / Q5 Gold (+ Q6 Red .338 Lapua) ammo
+    // Prices are per round in DF/100 SSG; per-mag price = weapon.MagSize * GetRoundPrice(tier)
     private static readonly AmmoCaliberDef[] AmmoCalibers =
     {
-        new("9x19",   "9x19mm",        9,  60),
-        new("45acp",  ".45 ACP",      10,  60),
-        new("57x28",  "5.7x28mm",      9,  60),
-        new("357_50", ".357/.50 AE",  11,  60),
-        new("556x45", "5.56x45mm",     9,  60),
-        new("762x39", "7.62x39mm",    10,  60),
-        new("762x51", "7.62x51mm",    14,  60),
-        new("338mag", ".338 Lapua",   18,  30, SingleStandardTier: true),
-        new("12g",    "12 Gauge",      8,  30),
+        new("9x19",   "9x19mm",       30,  4,  9, 18, "AP6.3",     "PBP",       "7N21"),
+        new("45acp",  ".45 ACP",      30,  5, 10, 20, "FMJ",       "AP",        "Super"),
+        new("57x28",  "5.7x28mm",     30,  5, 10, 20, "L191",      "SS193",     "SS190"),
+        new("357_50", ".50 AE/.357",   7,  6, 12, 24, "JHP",       "FMJ",       "AP"),
+        new("556x45", "5.56x45mm",    30,  5, 11, 22, "M855",      "M855A1",    "M995"),
+        new("762x39", "7.62x39mm",    30,  6, 12, 24, "PS",        "BP",        "AP"),
+        new("762x51", "7.62x51mm",    20,  8, 16, 32, "BPZ",       "M80",       "M62"),
+        new("338mag", ".338 Lapua",    5, 36, 36, 36, "AP",        "AP",        "AP", SingleStandardTier: true, PriceLv6: 36, NameLv6: "Lapua AP"),
+        new("12g",    "12 Gauge",      8,  4,  9, 18, "Flechette", "Slug AP-20","Slug APZ"),
     };
 
     private static readonly Dictionary<string, AmmoCaliberDef> CaliberById =
@@ -70,73 +76,143 @@ public sealed partial class ItemSpawner
     private readonly Dictionary<int, float> reloadPressStartedAt = new();
     private readonly HashSet<int> reloadHoldTriggered = new();
 
-    private static string GetAmmoItemId(string caliberId, AmmoTier tier)
+    private void PrecacheAmmoModels(ResourceManifest manifest)
+    {
+        foreach (AmmoCaliberDef cal in AmmoCalibers)
+        {
+            if (cal.SingleStandardTier)
+            {
+                string m = GetAmmoModelPath(cal.Id, AmmoTier.Lv6);
+                manifest.AddResource(m);
+                registeredModels.Add(m);
+            }
+            else
+            {
+                foreach (AmmoTier t in new[] { AmmoTier.Lv3, AmmoTier.Lv4, AmmoTier.Lv5 })
+                {
+                    string m = GetAmmoModelPath(cal.Id, t);
+                    manifest.AddResource(m);
+                    registeredModels.Add(m);
+                }
+            }
+        }
+    }
+
+    private static string GetAmmoAssetKey(string caliberId, AmmoTier tier)
     {
         if (CaliberById.TryGetValue(caliberId, out var cal) && cal.SingleStandardTier)
             return $"ammo_{cal.Id}_std";
-        return tier == AmmoTier.Purple ? $"ammo_{caliberId}_purple" : $"ammo_{caliberId}_gold";
+        return tier switch
+        {
+            AmmoTier.Lv3 => $"ammo_{caliberId}_q3",
+            AmmoTier.Lv4 => $"ammo_{caliberId}_q4",
+            AmmoTier.Lv5 => $"ammo_{caliberId}_q5",
+            _ => $"ammo_{caliberId}_q4",
+        };
     }
 
-    private static ItemSelection BuildAmmoSpec(string caliberId, AmmoTier tier)
+    private static string GetAmmoModelPath(string caliberId, AmmoTier tier) =>
+        $"models/df_ammo/{GetAmmoAssetKey(caliberId, tier)}.vmdl";
+
+    private static string GetAmmoIconClass(string caliberId, AmmoTier tier) =>
+        $"IC_{GetAmmoAssetKey(caliberId, tier)}";
+
+    private static string GetAmmoItemId(string caliberId, AmmoTier tier) =>
+        GetAmmoAssetKey(caliberId, tier);
+
+    private static int GetAmmoRoundPrice(AmmoCaliberDef cal, AmmoTier tier)
+    {
+        if (cal.SingleStandardTier) return cal.PriceLv6;
+        return tier switch
+        {
+            AmmoTier.Lv3 => cal.PriceLv3,
+            AmmoTier.Lv4 => cal.PriceLv4,
+            AmmoTier.Lv5 => cal.PriceLv5,
+            _ => cal.PriceLv4,
+        };
+    }
+
+    private static int GetAmmoMagPrice(ArmoryItemDef def, AmmoTier tier)
+    {
+        AmmoCaliberDef? cal = GetCaliberForDef(def);
+        if (cal == null) return def.MagPrice;
+        int magSize = Math.Max(1, def.MagSize);
+        return magSize * GetAmmoRoundPrice(cal, cal.SingleStandardTier ? AmmoTier.Lv6 : tier);
+    }
+
+    private static string GetAmmoShortName(AmmoCaliberDef cal, AmmoTier tier)
+    {
+        if (cal.SingleStandardTier) return cal.NameLv6;
+        return tier switch
+        {
+            AmmoTier.Lv3 => cal.NameLv3,
+            AmmoTier.Lv4 => cal.NameLv4,
+            AmmoTier.Lv5 => cal.NameLv5,
+            _ => cal.NameLv4,
+        };
+    }
+
+    private static ItemSelection BuildAmmoSpec(string caliberId, AmmoTier tier, int magSize = 0)
     {
         AmmoCaliberDef cal = CaliberById.TryGetValue(caliberId, out var found) ? found : AmmoCalibers[4];
-        if (cal.SingleStandardTier)
+        AmmoTier normTier = cal.SingleStandardTier ? AmmoTier.Lv6 : (tier is AmmoTier.Lv3 or AmmoTier.Lv4 or AmmoTier.Lv5 ? tier : AmmoTier.Lv4);
+        int cap = magSize > 0 ? magSize : cal.DefaultMagSize;
+        int fullMagValue = Math.Max(1, cap * GetAmmoRoundPrice(cal, normTier));
+        string shortName = GetAmmoShortName(cal, normTier);
+        string key = GetAmmoAssetKey(cal.Id, normTier);
+        int quality = normTier switch
         {
-            return new ItemSelection(
-                Id: GetAmmoItemId(cal.Id, AmmoTier.Standard),
-                Name: $"{cal.DisplayName} Mag",
-                DisplayName: $"{cal.DisplayName} (100%)",
-                Model: GoldAmmoModel,
-                Quality: 5,
-                Section: "ammo",
-                GridW: 1,
-                GridH: 1,
-                Value: cal.PricePerRound,
-                WeightKg: 0.02f,
-                CategoryTag: "AMMO",
-                IconClass: GoldAmmoIcon);
-        }
+            AmmoTier.Lv3 => 3,
+            AmmoTier.Lv4 => 4,
+            AmmoTier.Lv5 => 5,
+            AmmoTier.Lv6 => 6,
+            _ => 4,
+        };
 
-        bool isGold = tier == AmmoTier.Gold;
-        string tierTag = isGold ? "Gold" : "Purple";
         return new ItemSelection(
-            Id: GetAmmoItemId(cal.Id, tier),
-            Name: $"{cal.DisplayName} {tierTag}",
-            DisplayName: $"{cal.DisplayName} {tierTag}",
-            Model: isGold ? GoldAmmoModel : PurpleAmmoModel,
-            Quality: isGold ? 5 : 4,
+            Id: key,
+            Name: $"{cal.DisplayName} {shortName}",
+            DisplayName: $"{cal.DisplayName} {shortName}",
+            Model: $"models/df_ammo/{key}.vmdl",
+            Quality: quality,
             Section: "ammo",
             GridW: 1,
             GridH: 1,
-            Value: cal.PricePerRound,
-            WeightKg: 0.015f,
-            CategoryTag: "AMMO",
-            IconClass: isGold ? GoldAmmoIcon : PurpleAmmoIcon);
+            Value: fullMagValue,
+            WeightKg: 0.25f,
+            CategoryTag: $"LV{quality}",
+            IconClass: $"IC_{key}");
     }
 
     private static bool TryParseAmmoItemId(string id, out string caliberId, out AmmoTier tier)
     {
         caliberId = "";
-        tier = AmmoTier.Gold;
+        tier = AmmoTier.Lv4;
         if (string.IsNullOrEmpty(id) || !id.StartsWith("ammo_", StringComparison.OrdinalIgnoreCase))
             return false;
         string rest = id.Substring(5);
-        if (rest.EndsWith("_purple", StringComparison.OrdinalIgnoreCase))
+        if (rest.EndsWith("_q3", StringComparison.OrdinalIgnoreCase))
         {
-            caliberId = rest[..^7];
-            tier = AmmoTier.Purple;
+            caliberId = rest[..^3];
+            tier = AmmoTier.Lv3;
             return CaliberById.ContainsKey(caliberId);
         }
-        if (rest.EndsWith("_gold", StringComparison.OrdinalIgnoreCase))
+        if (rest.EndsWith("_q4", StringComparison.OrdinalIgnoreCase))
         {
-            caliberId = rest[..^5];
-            tier = AmmoTier.Gold;
+            caliberId = rest[..^3];
+            tier = AmmoTier.Lv4;
+            return CaliberById.ContainsKey(caliberId);
+        }
+        if (rest.EndsWith("_q5", StringComparison.OrdinalIgnoreCase))
+        {
+            caliberId = rest[..^3];
+            tier = AmmoTier.Lv5;
             return CaliberById.ContainsKey(caliberId);
         }
         if (rest.EndsWith("_std", StringComparison.OrdinalIgnoreCase))
         {
             caliberId = rest[..^4];
-            tier = AmmoTier.Standard;
+            tier = AmmoTier.Lv6;
             return CaliberById.ContainsKey(caliberId);
         }
         return false;
@@ -152,7 +228,7 @@ public sealed partial class ItemSpawner
     {
         uint raw = w.EntityHandle.Raw;
         AmmoCaliberDef cal = GetCaliberForDef(def) ?? AmmoCalibers[4];
-        AmmoTier defaultTier = cal.SingleStandardTier ? AmmoTier.Standard : (initialTier ?? AmmoTier.Gold);
+        AmmoTier defaultTier = cal.SingleStandardTier ? AmmoTier.Lv6 : (initialTier ?? AmmoTier.Lv4);
         if (!weaponAmmoStates.TryGetValue(raw, out WeaponAmmoState? st) || !string.Equals(st.CaliberId, cal.Id, StringComparison.OrdinalIgnoreCase))
         {
             st = new WeaponAmmoState
@@ -166,7 +242,7 @@ public sealed partial class ItemSpawner
         }
         else if (initialTier.HasValue)
         {
-            AmmoTier applied = cal.SingleStandardTier ? AmmoTier.Standard : initialTier.Value;
+            AmmoTier applied = cal.SingleStandardTier ? AmmoTier.Lv6 : initialTier.Value;
             st.LoadedTier = applied;
             st.SelectedReserveTier = applied;
         }
@@ -175,7 +251,7 @@ public sealed partial class ItemSpawner
 
     /// <summary>
     /// Syncs every carried firearm's CS2 ReserveAmmo[0] (in ROUNDS) directly to the player's
-    /// carried ammo pool (Pockets + Tactical Belt + Backpack; Safe Box excluded) for its caliber.
+    /// carried non-stacking mag items (Pockets + Tactical Belt + Backpack; Safe Box excluded).
     /// </summary>
     private void SyncPlayerAmmo(CCSPlayerController player)
     {
@@ -199,19 +275,23 @@ public sealed partial class ItemSpawner
             EnsureWeaponPhysicalMagLimit(w);
             WeaponAmmoState st = GetOrCreateWeaponAmmoState(w, def);
 
-            AmmoTier activeTier = cal.SingleStandardTier ? AmmoTier.Standard : st.SelectedReserveTier;
-            int avail = inv.CountCarriedAmmo(GetAmmoItemId(cal.Id, activeTier));
+            AmmoTier activeTier = cal.SingleStandardTier ? AmmoTier.Lv6 : st.SelectedReserveTier;
+            int avail = inv.CountCarriedAmmoRounds(GetAmmoItemId(cal.Id, activeTier));
 
-            // If selected tier has 0 rounds left, seamlessly fall back to the other tier if available
+            // If selected tier has 0 rounds left, seamlessly fall back to highest available carried tier (Lv5 -> Lv4 -> Lv3)
             if (!cal.SingleStandardTier && avail <= 0)
             {
-                AmmoTier altTier = activeTier == AmmoTier.Gold ? AmmoTier.Purple : AmmoTier.Gold;
-                int altAvail = inv.CountCarriedAmmo(GetAmmoItemId(cal.Id, altTier));
-                if (altAvail > 0)
+                foreach (AmmoTier cand in new[] { AmmoTier.Lv5, AmmoTier.Lv4, AmmoTier.Lv3 })
                 {
-                    st.SelectedReserveTier = altTier;
-                    activeTier = altTier;
-                    avail = altAvail;
+                    if (cand == activeTier) continue;
+                    int altAvail = inv.CountCarriedAmmoRounds(GetAmmoItemId(cal.Id, cand));
+                    if (altAvail > 0)
+                    {
+                        st.SelectedReserveTier = cand;
+                        activeTier = cand;
+                        avail = altAvail;
+                        break;
+                    }
                 }
             }
 
@@ -255,15 +335,14 @@ public sealed partial class ItemSpawner
                 if (liveReserve < st.LastSyncedReserve)
                 {
                     int consumed = st.LastSyncedReserve - liveReserve;
-                    AmmoTier tierUsed = cal.SingleStandardTier ? AmmoTier.Standard : st.SelectedReserveTier;
-                    int deducted = inv.TryConsumeAmmo(GetAmmoItemId(cal.Id, tierUsed), consumed);
+                    AmmoTier tierUsed = cal.SingleStandardTier ? AmmoTier.Lv6 : st.SelectedReserveTier;
+                    int deducted = inv.TryConsumeAmmoRounds(GetAmmoItemId(cal.Id, tierUsed), consumed);
                     st.LoadedTier = tierUsed;
                     anyChanged = true;
                     Log($"AMMO_RELOAD steam={player.SteamID} gun={def.Id} cal={cal.Id} tier={tierUsed} used={consumed} deducted={deducted}");
                 }
                 else if (liveReserve != st.LastSyncedReserve)
                 {
-                    // Enforce inventory authority (e.g., picked up a ground gun with default CS2 reserve)
                     anyChanged = true;
                 }
             }
@@ -279,36 +358,33 @@ public sealed partial class ItemSpawner
         }
     }
 
-    private float GetActiveBulletDamageMultiplier(CCSPlayerController attacker)
+    /// <summary>
+    /// Returns the Delta Force ammo penetration level (3, 4, 5, or 6 for AWP .338) currently loaded in attacker's active weapon.
+    /// </summary>
+    private int GetActiveBulletAmmoLevel(CCSPlayerController attacker)
     {
-        if (!attacker.IsValid || !attacker.PawnIsAlive) return 1.0f;
+        if (!attacker.IsValid || !attacker.PawnIsAlive) return 4;
         CBasePlayerWeapon? active = attacker.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value;
-        if (active == null || !active.IsValid) return 1.0f;
+        if (active == null || !active.IsValid) return 4;
 
         ArmoryItemDef? def = ResolveArmoryWeaponDef(active);
-        if (def == null) return 1.0f;
+        if (def == null) return 4;
 
-        // AWP (.338 Lapua) ALWAYS deals normal 100% CS2 AWP damage!
         if (string.Equals(def.Id, "awp", StringComparison.OrdinalIgnoreCase))
-            return 1.0f;
+            return 6;
 
         AmmoCaliberDef? cal = GetCaliberForDef(def);
-        if (cal == null || cal.SingleStandardTier) return 1.0f;
+        if (cal != null && cal.SingleStandardTier) return 6;
 
         if (weaponAmmoStates.TryGetValue(active.EntityHandle.Raw, out WeaponAmmoState? st))
         {
-            return st.LoadedTier switch
-            {
-                AmmoTier.Purple => 0.90f,
-                AmmoTier.Gold => 1.10f,
-                _ => 1.00f,
-            };
+            return (int)st.LoadedTier;
         }
-        return 1.0f;
+        return 4;
     }
 
     // -------------------------------------------------------------------------
-    // HOLD [R] CROSSHAIR RADIAL AMMO WHEEL (DESIGN A — NO BOTTOM BAR)
+    // HOLD [R] 3-SEGMENT CROSSHAIR RADIAL AMMO WHEEL (DESIGN A — NO BOTTOM BAR)
     // -------------------------------------------------------------------------
 
     private CCSCustomHudLayout EnsureAmmoWheelHud(out bool newlyCreated)
@@ -474,34 +550,39 @@ public sealed partial class ItemSpawner
         PlayerBlockInventory inv = GetInventory(player);
         AmmoTier loadedTier = weaponAmmoStates.TryGetValue(sess.WeaponRaw, out var st)
             ? st.LoadedTier
-            : (cal.SingleStandardTier ? AmmoTier.Standard : AmmoTier.Gold);
+            : (cal.SingleStandardTier ? AmmoTier.Lv6 : AmmoTier.Lv4);
 
         SetText("aw_caliber", $"{cal.DisplayName.ToUpperInvariant()}  //  {sess.WeaponName.ToUpperInvariant()}");
 
         if (cal.SingleStandardTier)
         {
-            int awpCnt = inv.CountCarriedAmmo(GetAmmoItemId(cal.Id, AmmoTier.Standard));
+            int awpMags = inv.CountCarriedAmmoMags(GetAmmoItemId(cal.Id, AmmoTier.Lv6));
             SetCls(AmmoWheelRootId, "AwpMode", true);
-            SetCls(AmmoWheelRootId, "TierPurple", false);
-            SetCls(AmmoWheelRootId, "TierGold", true);
-            SetText("aw_a_cnt", awpCnt.ToString());
+            SetCls(AmmoWheelRootId, "TierLv3", false);
+            SetCls(AmmoWheelRootId, "TierLv4", false);
+            SetCls(AmmoWheelRootId, "TierLv5", true);
+            SetText("aw_a_cnt", awpMags > 0 ? $"{awpMags}M" : "0");
         }
         else
         {
-            int pCnt = inv.CountCarriedAmmo(GetAmmoItemId(cal.Id, AmmoTier.Purple));
-            int gCnt = inv.CountCarriedAmmo(GetAmmoItemId(cal.Id, AmmoTier.Gold));
-            bool isPurple = loadedTier == AmmoTier.Purple;
+            int m3 = inv.CountCarriedAmmoMags(GetAmmoItemId(cal.Id, AmmoTier.Lv3));
+            int m4 = inv.CountCarriedAmmoMags(GetAmmoItemId(cal.Id, AmmoTier.Lv4));
+            int m5 = inv.CountCarriedAmmoMags(GetAmmoItemId(cal.Id, AmmoTier.Lv5));
 
             SetCls(AmmoWheelRootId, "AwpMode", false);
-            SetCls(AmmoWheelRootId, "TierPurple", isPurple);
-            SetCls(AmmoWheelRootId, "TierGold", !isPurple);
-            SetCls("aw_purple", "Empty", pCnt <= 0);
-            SetCls("aw_gold", "Empty", gCnt <= 0);
+            SetCls(AmmoWheelRootId, "TierLv3", loadedTier == AmmoTier.Lv3);
+            SetCls(AmmoWheelRootId, "TierLv4", loadedTier == AmmoTier.Lv4);
+            SetCls(AmmoWheelRootId, "TierLv5", loadedTier == AmmoTier.Lv5);
+            SetCls(AmmoWheelRootId, "EmptyLv3", m3 <= 0);
+            SetCls(AmmoWheelRootId, "EmptyLv4", m4 <= 0);
+            SetCls(AmmoWheelRootId, "EmptyLv5", m5 <= 0);
 
-            SetText("aw_p_lbl", isPurple ? "PURPLE ●" : "PURPLE");
-            SetText("aw_p_cnt", pCnt.ToString());
-            SetText("aw_g_lbl", !isPurple ? "GOLD ●" : "GOLD");
-            SetText("aw_g_cnt", gCnt.ToString());
+            SetText("aw_3_lbl", loadedTier == AmmoTier.Lv3 ? $"> {cal.NameLv3}" : cal.NameLv3);
+            SetText("aw_3_cnt", m3 > 0 ? $"{m3}M" : "0");
+            SetText("aw_4_lbl", loadedTier == AmmoTier.Lv4 ? $"> {cal.NameLv4}" : cal.NameLv4);
+            SetText("aw_4_cnt", m4 > 0 ? $"{m4}M" : "0");
+            SetText("aw_5_lbl", loadedTier == AmmoTier.Lv5 ? $"> {cal.NameLv5}" : cal.NameLv5);
+            SetText("aw_5_cnt", m5 > 0 ? $"{m5}M" : "0");
         }
     }
 
@@ -521,7 +602,6 @@ public sealed partial class ItemSpawner
                 CloseAmmoWheel(player);
                 return;
             }
-            // Safety close if player died or switched away from firearm
             CBasePlayerWeapon? cur = pawn.WeaponServices?.ActiveWeapon.Value;
             if (cur == null || !cur.IsValid || cur.EntityHandle.Raw != openSess.WeaponRaw)
             {
@@ -588,8 +668,9 @@ public sealed partial class ItemSpawner
 
         AmmoTier? targetTier = id switch
         {
-            "aw_purple" => AmmoTier.Purple,
-            "aw_gold" => AmmoTier.Gold,
+            "aw_lv3" => AmmoTier.Lv3,
+            "aw_lv4" => AmmoTier.Lv4,
+            "aw_lv5" => AmmoTier.Lv5,
             _ => null,
         };
         if (!targetTier.HasValue)
@@ -601,6 +682,19 @@ public sealed partial class ItemSpawner
         SwitchActiveWeaponAmmoTier(player, sess, targetTier.Value);
         CloseAmmoWheel(player);
         return true;
+    }
+
+    private static string FormatTierChatTag(AmmoCaliberDef cal, AmmoTier tier)
+    {
+        string nm = GetAmmoShortName(cal, tier);
+        return tier switch
+        {
+            AmmoTier.Lv3 => $"\x0BLV3 {nm} (BLUE)\x01",
+            AmmoTier.Lv4 => $"\x0ELV4 {nm} (PURPLE)\x01",
+            AmmoTier.Lv5 => $"\x10LV5 {nm} (GOLD)\x01",
+            AmmoTier.Lv6 => $"\x02LV6 {nm} (RED)\x01",
+            _ => nm,
+        };
     }
 
     private void SwitchActiveWeaponAmmoTier(CCSPlayerController player, AmmoWheelSession sess, AmmoTier targetTier)
@@ -618,12 +712,12 @@ public sealed partial class ItemSpawner
         WeaponAmmoState st = GetOrCreateWeaponAmmoState(w, def);
 
         string targetAmmoId = GetAmmoItemId(cal.Id, targetTier);
-        int targetAvail = inv.CountCarriedAmmo(targetAmmoId);
-        string tierLabel = targetTier == AmmoTier.Gold ? "\x10GOLD (110% DMG)\x01" : "\x0EPURPLE (90% DMG)\x01";
+        int targetAvail = inv.CountCarriedAmmoRounds(targetAmmoId);
+        string tierLabel = FormatTierChatTag(cal, targetTier);
 
         if (targetAvail <= 0)
         {
-            player.PrintToChat($"\x02[Ammo]\x01 No {tierLabel} {cal.DisplayName} rounds in your inventory.");
+            player.PrintToChat($"\x02[Ammo]\x01 No {tierLabel} {cal.DisplayName} magazines in your inventory.");
             return;
         }
 
@@ -635,29 +729,29 @@ public sealed partial class ItemSpawner
             return;
         }
 
-        // Return remaining bullets in the current magazine back into inventory of the OLD tier
+        int maxClip = Math.Max(1, (w.VData != null && w.VData.MaxClip1 > 0) ? w.VData.MaxClip1 : Math.Max(1, def.MagSize));
+
+        // Return remaining bullets in the current magazine back into inventory as a non-stacking 1x1 partial mag
         int oldClip = Math.Max(0, w.Clip1);
         if (oldClip > 0)
         {
-            ItemSelection oldSpec = BuildAmmoSpec(cal.Id, st.LoadedTier);
-            inv.TryAddAmmo(oldSpec, oldClip);
+            ItemSelection oldSpec = BuildAmmoSpec(cal.Id, st.LoadedTier, maxClip);
+            inv.TryAddAmmoMag(oldSpec, oldClip, maxClip);
         }
 
-        // Switch weapon to the new tier, load new mag cleanly & sync reserve rounds
-        int maxClip = Math.Max(1, (w.VData != null && w.VData.MaxClip1 > 0) ? w.VData.MaxClip1 : Math.Max(1, def.MagSize));
+        // Load up to 1 full magazine of the target tier
         int toLoad = Math.Min(maxClip, targetAvail);
-        inv.TryConsumeAmmo(targetAmmoId, toLoad);
+        inv.TryConsumeAmmoRounds(targetAmmoId, toLoad);
 
         st.LoadedTier = targetTier;
         st.SelectedReserveTier = targetTier;
 
-        // Empty clip briefly -> reload into target tier (set Clip1=0 if player wants reload anim, OR direct mag load?
-        // Setting Clip1 = toLoad directly guarantees zero stuck-empty state AND instant tactile switch!)
         w.Clip1 = toLoad;
         Utilities.SetStateChanged(w, "CBasePlayerWeapon", "m_iClip1");
         SyncPlayerAmmo(player);
 
-        player.PrintToChat($"\x04[Ammo]\x01 Loaded {def.Name} with {tierLabel} ({toLoad}/{maxClip}, {inv.CountCarriedAmmo(targetAmmoId)} reserve).");
+        int remMags = inv.CountCarriedAmmoMags(targetAmmoId);
+        player.PrintToChat($"\x04[Ammo]\x01 Loaded {def.Name} with {tierLabel} ({toLoad}/{maxClip} rds, {remMags} spare mag{(remMags == 1 ? "" : "s")}).");
         Log($"AMMO_SWITCH steam={player.SteamID} gun={def.Id} cal={cal.Id} -> {targetTier} loaded={toLoad} returnedOld={oldClip}");
     }
 
@@ -668,14 +762,14 @@ public sealed partial class ItemSpawner
     private static ItemSelection BuildStashedGunSpec(ArmoryItemDef def, int clip1, AmmoTier tier)
     {
         AmmoCaliberDef? cal = GetCaliberForDef(def);
-        int loadedVal = cal != null ? Math.Max(0, clip1) * cal.PricePerRound : 0;
-        string tierShort = cal == null ? "" : (cal.SingleStandardTier ? "100%" : (tier == AmmoTier.Gold ? "GOLD" : "PURP"));
+        int loadedVal = cal != null ? Math.Max(0, clip1) * GetAmmoRoundPrice(cal, tier) : 0;
+        string tierShort = cal == null ? "" : $"LV{(int)tier}";
         int q = def.Price >= 5000 ? 5 : def.Price >= 2500 ? 4 : def.Price >= 1000 ? 3 : 2;
         return new ItemSelection(
             Id: "gun_" + def.Id,
             Name: def.Name,
             DisplayName: clip1 > 0 && !string.IsNullOrEmpty(tierShort) ? $"{def.Name} ({clip1} {tierShort})" : def.Name,
-            Model: GoldAmmoModel,
+            Model: FallbackAmmoModel,
             Quality: q,
             Section: "weapons",
             GridW: def.GridW,
@@ -713,7 +807,7 @@ public sealed partial class ItemSpawner
         int clip1 = Math.Max(0, active.Clip1);
         AmmoTier loadedTier = weaponAmmoStates.TryGetValue(active.EntityHandle.Raw, out var st)
             ? st.LoadedTier
-            : (GetCaliberForDef(def)?.SingleStandardTier == true ? AmmoTier.Standard : AmmoTier.Gold);
+            : (GetCaliberForDef(def)?.SingleStandardTier == true ? AmmoTier.Lv6 : AmmoTier.Lv4);
 
         ItemSelection gunSpec = BuildStashedGunSpec(def, clip1, loadedTier);
         GridItemInstance? placed = inv.TryAddStashedGun(gunSpec, clip1, loadedTier);
@@ -749,7 +843,6 @@ public sealed partial class ItemSpawner
         CCSPlayer_ItemServices? itemSvc = pawn?.ItemServices?.As<CCSPlayer_ItemServices>();
         if (pawn == null || ws == null) return false;
 
-        // Check if player already holds max guns of this category (2 primaries or 1 pistol)
         List<CBasePlayerWeapon> sameCat = new();
         foreach (CHandle<CBasePlayerWeapon> h in ws.MyWeapons)
         {
@@ -762,7 +855,6 @@ public sealed partial class ItemSpawner
         int maxSlots = def.Category == "pistol" ? 1 : 2;
         if (sameCat.Count >= maxSlots)
         {
-            // Drop the oldest/active gun in that category safely to the ground so swap always works cleanly
             CBasePlayerWeapon toDrop = sameCat[0];
             try { itemSvc?.DropActivePlayerWeapon(toDrop); } catch { }
         }
@@ -854,14 +946,21 @@ public sealed partial class ItemSpawner
         }
     }
 
-    private static (ItemSelection Spec, int Qty) RollRandomAmmoLoot(Random rng)
+    private static (ItemSelection Spec, int MagRounds, int MagCap) RollRandomAmmoLoot(Random rng)
     {
         AmmoCaliberDef cal = AmmoCalibers[rng.Next(AmmoCalibers.Length)];
-        AmmoTier tier = cal.SingleStandardTier
-            ? AmmoTier.Standard
-            : (rng.NextDouble() < 0.42 ? AmmoTier.Gold : AmmoTier.Purple);
-        int qty = cal.MaxStack <= 30 ? rng.Next(8, 21) : rng.Next(20, 61);
-        return (BuildAmmoSpec(cal.Id, tier), qty);
+        AmmoTier tier;
+        if (cal.SingleStandardTier)
+        {
+            tier = AmmoTier.Lv6;
+        }
+        else
+        {
+            double roll = rng.NextDouble();
+            tier = roll < 0.45 ? AmmoTier.Lv3 : (roll < 0.82 ? AmmoTier.Lv4 : AmmoTier.Lv5);
+        }
+        int cap = cal.DefaultMagSize;
+        return (BuildAmmoSpec(cal.Id, tier, cap), cap, cap);
     }
 
     private void CmdGiveAmmo(CCSPlayerController? player, CommandInfo cmd)
@@ -871,25 +970,43 @@ public sealed partial class ItemSpawner
             cmd.ReplyToCommand("Alive human player required.");
             return;
         }
-        string calArg = cmd.ArgCount >= 2 ? cmd.GetArg(1).Trim().ToLowerInvariant() : "556x45";
-        if (!CaliberById.TryGetValue(calArg, out AmmoCaliberDef? cal))
+        CBasePlayerWeapon? active = player.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value;
+        ArmoryItemDef? activeDef = active != null && active.IsValid ? ResolveArmoryWeaponDef(active) : null;
+
+        AmmoCaliberDef cal = GetCaliberForDef(activeDef) ?? AmmoCalibers[4];
+        int magSize = activeDef?.MagSize > 0 ? activeDef.MagSize : cal.DefaultMagSize;
+        AmmoTier tier = cal.SingleStandardTier ? AmmoTier.Lv6 : AmmoTier.Lv4;
+        int mags = 2;
+
+        // Supports both `!ammo 5 2` (active gun caliber, Lv5, 2 mags) and `!ammo 556x45 5 2`
+        int argIdx = 1;
+        if (cmd.ArgCount >= 2 && CaliberById.TryGetValue(cmd.GetArg(1).Trim(), out AmmoCaliberDef? explicitCal))
         {
-            // Also allow passing active weapon's caliber automatically via !ammo [purple|gold] [qty]
-            CBasePlayerWeapon? active = player.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value;
-            ArmoryItemDef? activeDef = active != null && active.IsValid ? ResolveArmoryWeaponDef(active) : null;
-            cal = GetCaliberForDef(activeDef) ?? AmmoCalibers[4];
+            cal = explicitCal;
+            magSize = (activeDef != null && string.Equals(activeDef.CaliberId, cal.Id, StringComparison.OrdinalIgnoreCase))
+                ? activeDef.MagSize : cal.DefaultMagSize;
+            argIdx = 2;
         }
-        string tierArg = cmd.ArgCount >= 3 ? cmd.GetArg(2).Trim().ToLowerInvariant() : "gold";
-        AmmoTier tier = cal.SingleStandardTier
-            ? AmmoTier.Standard
-            : (tierArg.StartsWith("p") ? AmmoTier.Purple : AmmoTier.Gold);
-        int qty = (cmd.ArgCount >= 4 && int.TryParse(cmd.GetArg(3), out int parsed) && parsed > 0)
-            ? Math.Min(parsed, 240)
-            : cal.MaxStack;
+        if (cmd.ArgCount > argIdx && !cal.SingleStandardTier)
+        {
+            string tArg = cmd.GetArg(argIdx).Trim().ToLowerInvariant();
+            tier = tArg switch
+            {
+                "3" or "lv3" or "blue" or "b" => AmmoTier.Lv3,
+                "4" or "lv4" or "purple" or "p" => AmmoTier.Lv4,
+                "5" or "lv5" or "gold" or "g" => AmmoTier.Lv5,
+                _ => AmmoTier.Lv4,
+            };
+            argIdx++;
+        }
+        if (cmd.ArgCount > argIdx && int.TryParse(cmd.GetArg(argIdx), out int parsedMags) && parsedMags > 0)
+        {
+            mags = Math.Clamp(parsedMags, 1, 8);
+        }
 
         PlayerBlockInventory inv = GetInventory(player);
-        int added = inv.TryAddAmmo(BuildAmmoSpec(cal.Id, tier), qty);
+        int placed = inv.TryAddAmmoMags(BuildAmmoSpec(cal.Id, tier, magSize), mags, magSize);
         SyncPlayerAmmo(player);
-        player.PrintToChat($"\x04[Ammo]\x01 Added {added}x {cal.DisplayName} {(cal.SingleStandardTier ? "100%" : tier.ToString())} to inventory.");
+        player.PrintToChat($"\x04[Ammo]\x01 Added {placed}x {FormatTierChatTag(cal, tier)} {cal.DisplayName} mag ({magSize} rds each, non-stacking).");
     }
 }

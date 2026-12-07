@@ -18,7 +18,7 @@ using CounterStrikeSharp.API.Modules.Utils;
 public sealed partial class ItemSpawner : BasePlugin
 {
     public override string ModuleName => "ItemSpawner";
-    public override string ModuleVersion => "1.7.0-ammo-wheel-bag-guns";
+    public override string ModuleVersion => "1.7.1-df-ballistics";
     public override string ModuleAuthor => "koboshchan";
     private bool pluginUnloaded;
 
@@ -39,6 +39,8 @@ public sealed partial class ItemSpawner : BasePlugin
         public required CBaseModelEntity Anchor;
         public required uint AnchorRaw;
         public int Quantity = 1;
+        public int MagRounds = 0;
+        public int MagCapacity = 0;
         public float LastBumpAt = float.NegativeInfinity;
         public bool PickedUp;
     }
@@ -479,11 +481,8 @@ public sealed partial class ItemSpawner : BasePlugin
             manifest.AddResource("panorama/layout/custom_game/raid_ammo_wheel.vxml");
             manifest.AddResource("panorama/layout/custom_game/extracthud.vxml");
             manifest.AddResource(PlayerBlockInventory.MediShotSpec.Model);
-            manifest.AddResource(PurpleAmmoModel);
-            manifest.AddResource(GoldAmmoModel);
             registeredModels.Add(PlayerBlockInventory.MediShotSpec.Model);
-            registeredModels.Add(PurpleAmmoModel);
-            registeredModels.Add(GoldAmmoModel);
+            PrecacheAmmoModels(manifest);
             manifest.AddResource("lighting/postprocessing/basepostprocess_filmic.vpost");
             manifest.AddResource(ExtractLeverModel);
             PrecacheBridgeModels(manifest);
@@ -534,7 +533,7 @@ public sealed partial class ItemSpawner : BasePlugin
     // 1. REAL 1:1 RUBIKON VPHYSICS ITEM SPAWNING (ZERO WEAPON-SLOT INTERFERENCE)
     // -------------------------------------------------------------------------
 
-    private bool TrySpawnWorldItem(ItemSelection item, Vector origin, QAngle angles, Vector velocity, out string error, int quantity = 1)
+    private bool TrySpawnWorldItem(ItemSelection item, Vector origin, QAngle angles, Vector velocity, out string error, int quantity = 1, int magRounds = 0, int magCapacity = 0)
     {
         error = "";
         if (!resourcesRegistered || !registeredModels.Contains(item.Model))
@@ -579,6 +578,8 @@ public sealed partial class ItemSpawner : BasePlugin
                 Anchor = prop,
                 AnchorRaw = prop.EntityHandle.Raw,
                 Quantity = Math.Max(1, quantity),
+                MagRounds = magRounds,
+                MagCapacity = magCapacity,
             };
             worldItems.Add(loot);
             Log($"SPAWN_PROP id={item.Id} name={item.DisplayName} q={item.Quality} size={item.GridW}x{item.GridH} ent={loot.AnchorRaw} model={item.Model} solid={prop.Collision.SolidType} move={prop.MoveType} cg={prop.Collision.CollisionGroup} pos={origin}");
@@ -1166,7 +1167,7 @@ public sealed partial class ItemSpawner : BasePlugin
     private void HandlePickup(CCSPlayerController player, WorldLootItem loot)
     {
         PlayerBlockInventory inv = GetInventory(player);
-        GridItemInstance? placed = inv.TryAutoAdd(loot.Spec, loot.Quantity);
+        GridItemInstance? placed = inv.TryAutoAdd(loot.Spec, loot.Quantity, loot.MagRounds, loot.MagCapacity);
         if (placed == null)
         {
             loot.PickedUp = false;
@@ -1486,11 +1487,12 @@ public sealed partial class ItemSpawner : BasePlugin
             pawn.AbsOrigin.Z + pawn.ViewOffset.Z + fz * 24f - 6f);
         Vector vel = new(fx * 135f, fy * 135f, Math.Max(30f, fz * 100f + 45f));
 
-        if (TrySpawnWorldItem(item.Spec, spawnPos, new QAngle(0, (eye.Y + 180f) % 360f, 0), vel, out string err, item.Quantity))
+        if (TrySpawnWorldItem(item.Spec, spawnPos, new QAngle(0, (eye.Y + 180f) % 360f, 0), vel, out string err, item.Quantity, item.MagRounds, item.MagCapacity))
         {
             inv.Remove(item);
             session.SelectedItemInstanceId = null;
-            session.StatusMessage = $"Dropped {item.Spec.DisplayName} x{item.Quantity} into the world with physics.";
+            string dropAmt = PlayerBlockInventory.IsAmmo(item) ? $" ({item.MagRounds}r)" : (item.Quantity > 1 ? $" x{item.Quantity}" : "");
+            session.StatusMessage = $"Dropped {item.Spec.DisplayName}{dropAmt} into the world with physics.";
         }
         else
         {
@@ -1636,8 +1638,8 @@ public sealed partial class ItemSpawner : BasePlugin
                     SetText(pid + "_name", it.Spec.DisplayName);
                     SetText(pid + "_dim", $"{it.W}x{it.H}");
                     SetText(pid + "_tag", it.Spec.CategoryTag);
-                    SetText(pid + "_val", RarityStyle.FormatCompactValue(it.Spec.Value * it.Quantity));
-                    SetText(pid + "_qty", "x" + it.Quantity);
+                    SetText(pid + "_val", RarityStyle.FormatCompactValue(it.EffectiveValue()));
+                    SetText(pid + "_qty", PlayerBlockInventory.IsAmmo(it) ? $"{it.MagRounds}r" : "x" + it.Quantity);
                     SetCls(pid, "Sel", session.SelectedItemInstanceId == it.InstanceId);
                     SetCls(pid, "show", true);
                 }
@@ -1669,9 +1671,12 @@ public sealed partial class ItemSpawner : BasePlugin
             SetIconCls("InvInspector", selItem.Spec.IconClass);
             SetText("sel_rarity", RarityStyle.TierLabel(selItem.Spec.Quality));
             SetText("sel_loc", "IN " + inv.GetContainer(selItem.Container).DisplayName);
-            SetText("sel_name", selItem.Quantity > 1 ? $"{selItem.Spec.DisplayName} (x{selItem.Quantity})" : selItem.Spec.DisplayName);
-            SetText("sel_val", "$" + (selItem.Spec.Value * selItem.Quantity).ToString("N0"));
-            SetText("sel_weight", $"{selItem.Spec.WeightKg * selItem.Quantity:0.0} kg");
+            string selTitle = PlayerBlockInventory.IsAmmo(selItem)
+                ? $"{selItem.Spec.DisplayName} ({selItem.MagRounds}/{selItem.MagCapacity} rds)"
+                : (selItem.Quantity > 1 ? $"{selItem.Spec.DisplayName} (x{selItem.Quantity})" : selItem.Spec.DisplayName);
+            SetText("sel_name", selTitle);
+            SetText("sel_val", "$" + selItem.EffectiveValue().ToString("N0"));
+            SetText("sel_weight", $"{selItem.Spec.WeightKg * Math.Max(1, selItem.Quantity):0.0} kg");
             SetText("sel_size", $"{selItem.W} x {selItem.H}");
             SetCls("act_rotate", "Dis", selItem.W == selItem.H);
             SetCls("act_safe", "Dis", PlayerBlockInventory.IsStashedGun(selItem));

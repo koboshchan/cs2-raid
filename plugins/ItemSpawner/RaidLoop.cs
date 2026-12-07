@@ -139,6 +139,7 @@ public sealed partial class ItemSpawner
     private bool lootSpawnInProgress;
 
     private readonly Dictionary<ulong, RaidParticipant> raidPlayers = new();
+    private readonly Dictionary<ulong, int> playerArmorLevel = new(); // 0=none, 4=Lv4 Purple(100), 5=Lv5 Gold(125), 6=Lv6 Red(150)
     private readonly Dictionary<ulong, ArmoryCart> activeRaidLoadouts = new();
     private readonly Dictionary<ulong, (Vector Pos, QAngle Ang)> assignedSquadSpawns = new();
     private readonly Dictionary<ulong, ulong> pendingDuoInvites = new(); // targetSteamId -> inviterSteamId
@@ -212,6 +213,7 @@ public sealed partial class ItemSpawner
         AddCommand("css_extractnow", "Complete active extraction countdown immediately", CmdExtractNow);
         AddCommand("css_raidreset", "Reset raid cleanly back to Spectator Lobby", CmdRaidReset);
         AddCommand("css_raidloop", "Toggle auto raid loop: !raidloop on|off", CmdToggleRaidLoop);
+        AddCommand("css_armor", "Equip Delta Force armor tier (4, 5, 6, or 0): !armor <4|5|6|0>", CmdGiveArmor);
         AddCommand("css_exposure", "Adjust Spaceport HDR exposure live: !exposure <min> <max> (default 0.52 0.80)", CmdSetExposure);
 
         AddTimer(1.0f, OnRaidLoopOneSecondTick, TimerFlags.REPEAT);
@@ -239,6 +241,7 @@ public sealed partial class ItemSpawner
         spaceportTonemapCtrl = null;
         pendingMapResetToLobby = false;
         raidPlayers.Clear();
+        playerArmorLevel.Clear();
         activeRaidLoadouts.Clear();
         assignedSquadSpawns.Clear();
         pendingDuoInvites.Clear();
@@ -309,6 +312,7 @@ public sealed partial class ItemSpawner
         spaceportTonemapCtrl = null;
         pendingMapResetToLobby = false;
         raidPlayers.Clear();
+        playerArmorLevel.Clear();
         activeRaidLoadouts.Clear();
         assignedSquadSpawns.Clear();
         pendingDuoInvites.Clear();
@@ -498,7 +502,7 @@ public sealed partial class ItemSpawner
             "mp_death_drop_healthshot 0; mp_death_drop_defuser 0; mp_death_drop_c4 0; " +
             "mp_drop_grenade_enable 0; mp_drop_knife_enable 0; " +
             "mp_autoteambalance 0; mp_limitteams 0; mp_roundtime 35; mp_roundtime_defuse 35; " +
-            "ammo_item_limit_healthshot 12; " +
+            "ammo_item_limit_healthshot 12; healthshot_health 75; " +
             "ammo_338mag_max 45; ammo_357sig_max 117; ammo_357sig_min_max 108; ammo_357sig_p250_max 117; " +
             "ammo_357sig_small_max 108; ammo_45acp_max 270; ammo_50AE_max 72; ammo_556mm_box_max 1350; " +
             "ammo_556mm_max 315; ammo_556mm_small_max 180; ammo_57mm_max 450; ammo_762mm_max 270; " +
@@ -1019,10 +1023,10 @@ public sealed partial class ItemSpawner
                 return HookResult.Handled;
             }
 
-            if (raidPhase != RaidPhase.Active && raidPhase != RaidPhase.Deploy) return HookResult.Continue;
+            if (raidLoopEnabled && raidPhase != RaidPhase.Active && raidPhase != RaidPhase.Deploy) return HookResult.Continue;
 
             // Block ALL damage during Deploy freeze
-            if (raidPhase == RaidPhase.Deploy)
+            if (raidLoopEnabled && raidPhase == RaidPhase.Deploy)
             {
                 dmgInfo.Damage = 0f;
                 return HookResult.Handled;
@@ -1043,19 +1047,160 @@ public sealed partial class ItemSpawner
                 return HookResult.Handled;
             }
 
-            // Apply Purple (90%) / Gold (110%) ammo damage multiplier to bullet hits (AWP stays 100% normal CS2 AWP damage!)
-            if (attacker != null && attacker.IsValid && !attacker.IsBot &&
+            // True Delta Force Operations Bullet vs Armor Ballistics (200 HP base, Lv4/Lv5/Lv6 armor, Lv3/Lv4/Lv5/Lv6 ammo)
+            if (victimPawn != null && attacker != null && attacker.IsValid && !attacker.IsBot &&
                 (dmgInfo.BitsDamageType & DamageTypes_t.DMG_BULLET) != 0)
             {
-                float mult = GetActiveBulletDamageMultiplier(attacker);
-                if (MathF.Abs(mult - 1.0f) > 0.001f)
-                {
-                    dmgInfo.Damage *= mult;
-                }
+                return ApplyDeltaForceBulletBallistics(attacker, victim, victimPawn, dmgInfo);
             }
         }
         catch { }
         return HookResult.Continue;
+    }
+
+    private int GetPlayerArmorLevel(ulong steamId) =>
+        playerArmorLevel.TryGetValue(steamId, out int lv) ? lv : 0;
+
+    private void SetPlayerArmor(CCSPlayerController player, int armorLv, int durability)
+    {
+        if (!player.IsValid || !player.PawnIsAlive) return;
+        CCSPlayerPawn? pawn = player.PlayerPawn.Value;
+        if (pawn == null || !pawn.IsValid) return;
+
+        int clampedLv = armorLv is 4 or 5 or 6 ? armorLv : 0;
+        int clampedDur = clampedLv > 0 ? Math.Max(0, durability) : 0;
+        playerArmorLevel[player.SteamID] = clampedDur > 0 ? clampedLv : 0;
+
+        try
+        {
+            pawn.ArmorValue = clampedDur;
+            Utilities.SetStateChanged(pawn, "CCSPlayerPawn", "m_ArmorValue");
+            CCSPlayer_ItemServices? itemSvc = pawn.ItemServices?.As<CCSPlayer_ItemServices>();
+            if (itemSvc != null)
+            {
+                itemSvc.HasHelmet = clampedDur > 0;
+            }
+        }
+        catch { }
+    }
+
+    private HookResult ApplyDeltaForceBulletBallistics(
+        CCSPlayerController attacker,
+        CCSPlayerController victim,
+        CCSPlayerPawn victimPawn,
+        CTakeDamageInfo dmgInfo)
+    {
+        int ammoLv = GetActiveBulletAmmoLevel(attacker);
+        int oldArmor = Math.Max(0, victimPawn.ArmorValue);
+        int armorLv = oldArmor > 0 ? GetPlayerArmorLevel(victim.SteamID) : 0;
+        // Fallback if player somehow has CS2 armor without explicit tier
+        if (oldArmor > 0 && armorLv <= 0)
+        {
+            armorLv = oldArmor > 125 ? 6 : oldArmor > 100 ? 5 : 4;
+            playerArmorLevel[victim.SteamID] = armorLv;
+        }
+
+        HitGroup_t hg = dmgInfo.GetHitGroup();
+        bool isLimb = hg is HitGroup_t.HITGROUP_LEFTARM or HitGroup_t.HITGROUP_RIGHTARM or
+                            HitGroup_t.HITGROUP_LEFTLEG or HitGroup_t.HITGROUP_RIGHTLEG;
+
+        // Official DF coefficients (from user's DF spec table)
+        float fleshCoeff = ammoLv switch
+        {
+            <= 1 => 1.00f,
+            2 => 0.98f,
+            3 => 0.96f,
+            4 => 0.94f,
+            5 => 0.92f,
+            _ => 0.90f,
+        };
+        float breakCoeff = ammoLv switch
+        {
+            <= 1 => 0.50f,
+            2 => 0.60f,
+            3 => 0.70f,
+            4 => 0.80f,
+            5 => 0.90f,
+            _ => 1.00f,
+        };
+
+        float dmgIn = dmgInfo.Damage;
+        // Bypass CS2's native armor reduction & armor subtraction so ONLY Delta Force ballistics govern HP & armor!
+        dmgInfo.DamageFlags |= TakeDamageFlags_t.DFLAG_IGNORE_ARMOR;
+
+        // Limbs or broken/no armor: full flesh damage, 0 armor drain
+        if (isLimb || oldArmor <= 0 || armorLv <= 0)
+        {
+            dmgInfo.Damage = dmgIn * fleshCoeff;
+            Log($"DF_BALLISTICS atk={attacker.SteamID} vic={victim.SteamID} hg={hg} ammoLv={ammoLv} armorLv={armorLv} arm={oldArmor}->{oldArmor} dmgIn={dmgIn:0.0} dmgOut={dmgInfo.Damage:0.0} mode=FLESH");
+            return HookResult.Continue;
+        }
+
+        int diff = armorLv - ammoLv;
+        float durMult = diff <= -1 ? 1.00f : diff == 0 ? 0.85f : diff == 1 ? 0.70f : diff == 2 ? 0.55f : 0.45f;
+        float hsArmorScale = hg == HitGroup_t.HITGROUP_HEAD ? 2.0f : 1.0f;
+        int armorDmg = Math.Max(1, (int)MathF.Ceiling(dmgIn * hsArmorScale * breakCoeff * durMult));
+        int newArmor = Math.Max(0, oldArmor - armorDmg);
+
+        victimPawn.ArmorValue = newArmor;
+        Utilities.SetStateChanged(victimPawn, "CCSPlayerPawn", "m_ArmorValue");
+        if (newArmor <= 0)
+        {
+            playerArmorLevel[victim.SteamID] = 0;
+            try
+            {
+                CCSPlayer_ItemServices? itemSvc = victimPawn.ItemServices?.As<CCSPlayer_ItemServices>();
+                if (itemSvc != null) itemSvc.HasHelmet = false;
+            }
+            catch { }
+            victim.PrintToChat($"\x02[Armor]\x01 Your Lv{armorLv} armor broke!");
+        }
+
+        if (diff <= -1)
+        {
+            // Ammo > Armor: punches straight through (100% flesh damage + heavy armor shred)
+            dmgInfo.Damage = dmgIn * fleshCoeff;
+            Log($"DF_BALLISTICS atk={attacker.SteamID} vic={victim.SteamID} hg={hg} ammoLv={ammoLv} armorLv={armorLv} arm={oldArmor}->{newArmor} dmgIn={dmgIn:0.0} dmgOut={dmgInfo.Damage:0.0} mode=PEN");
+            return HookResult.Continue;
+        }
+
+        if (diff == 0)
+        {
+            // Ammo == Armor: matched tier (~55% flesh bleed-through + strong armor drain)
+            dmgInfo.Damage = dmgIn * fleshCoeff * 0.55f;
+            Log($"DF_BALLISTICS atk={attacker.SteamID} vic={victim.SteamID} hg={hg} ammoLv={ammoLv} armorLv={armorLv} arm={oldArmor}->{newArmor} dmgIn={dmgIn:0.0} dmgOut={dmgInfo.Damage:0.0} mode=MATCH");
+            return HookResult.Continue;
+        }
+
+        // Ammo < Armor: 0% HP damage (completely blocked by vest/helmet while armor durability > 0!)
+        dmgInfo.Damage = 0f;
+        Log($"DF_BALLISTICS atk={attacker.SteamID} vic={victim.SteamID} hg={hg} ammoLv={ammoLv} armorLv={armorLv} arm={oldArmor}->{newArmor} dmgIn={dmgIn:0.0} dmgOut=0.0 mode=BLOCKED");
+        return HookResult.Handled;
+    }
+
+    private void CmdGiveArmor(CCSPlayerController? player, CommandInfo cmd)
+    {
+        if (player == null || !player.IsValid || player.IsBot || !player.PawnIsAlive)
+        {
+            cmd.ReplyToCommand("Alive human player required.");
+            return;
+        }
+        int lv = (cmd.ArgCount >= 2 && int.TryParse(cmd.GetArg(1).Trim(), out int parsed)) ? parsed : 5;
+        if (lv <= 0)
+        {
+            SetPlayerArmor(player, 0, 0);
+            player.PrintToChat("\x08[Armor]\x01 Removed armor.");
+            return;
+        }
+        var (clampedLv, dur, lbl) = lv switch
+        {
+            6 => (6, 150, "\x02Lv6 Red Armor (150 DUR)\x01"),
+            5 => (5, 125, "\x10Lv5 Gold Armor (125 DUR)\x01"),
+            _ => (4, 100, "\x0ELv4 Purple Armor (100 DUR)\x01"),
+        };
+        SetPlayerArmor(player, clampedLv, dur);
+        ApplyDefaultRaidHealth(player);
+        player.PrintToChat($"\x04[Armor]\x01 Equipped {lbl} + 200 HP.");
     }
 
     private RaidParticipant EnsureParticipant(CCSPlayerController player)
@@ -1275,6 +1420,7 @@ public sealed partial class ItemSpawner
         CloseArmoryUi(victim);
         CloseContainerSearchUi(victim);
         CloseAmmoWheel(victim);
+        playerArmorLevel[victim.SteamID] = 0;
 
         CCSPlayerPawn? vPawn = victim.PlayerPawn.Value;
         Vector groundPos = vPawn?.AbsOrigin is { } o
