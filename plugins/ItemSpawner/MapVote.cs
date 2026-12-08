@@ -281,6 +281,7 @@ public sealed partial class ItemSpawner
                 $"mp_halftime 0; " +
                 $"mp_ignore_round_win_conditions 0; " +
                 $"mp_round_restart_delay 1; " +
+                $"mp_timelimit 0.01; " +
                 $"mp_maxrounds 1;");
 
             // Terminate the active round so CS2 transitions directly into cs_intermission -> native map vote UI!
@@ -293,7 +294,7 @@ public sealed partial class ItemSpawner
                     if (proxy != null && proxy.IsValid && proxy.GameRules != null)
                     {
                         proxy.GameRules.TotalRoundsPlayed = Math.Max(1, proxy.GameRules.TotalRoundsPlayed);
-                        proxy.GameRules.TerminateRound(0.5f, RoundEndReason.RoundDraw);
+                        proxy.GameRules.TerminateRound(0.5f, RoundEndReason.CTsWin);
                         Log($"MAPVOTE_TERMINATE_ROUND epoch={epoch} totalRounds={proxy.GameRules.TotalRoundsPlayed}");
                     }
                 }
@@ -323,6 +324,7 @@ public sealed partial class ItemSpawner
     /// </summary>
     private HookResult OnNativeCsIntermission(EventCsIntermission @event, GameEventInfo info)
     {
+        if (raidPhase != RaidPhase.MapVote) return HookResult.Continue;
         nativeIntermissionTriggered = true;
         UpdateNativeEndMatchVoting();
         return HookResult.Continue;

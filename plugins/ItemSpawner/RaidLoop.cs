@@ -521,7 +521,7 @@ public sealed partial class ItemSpawner
             "mp_death_drop_healthshot 0; mp_death_drop_defuser 0; mp_death_drop_c4 0; " +
             "mp_drop_grenade_enable 0; mp_drop_knife_enable 0; " +
             "mp_autoteambalance 0; mp_limitteams 0; mp_roundtime 35; mp_roundtime_defuse 35; " +
-            "mp_ignore_round_win_conditions 1; mp_maxrounds 0; " +
+            "mp_ignore_round_win_conditions 1; mp_maxrounds 30; mp_halftime 0; mp_timelimit 0; " +
             "ammo_item_limit_healthshot 12; healthshot_health 75; " +
             "ammo_338mag_max 45; ammo_357sig_max 117; ammo_357sig_min_max 108; ammo_357sig_p250_max 117; " +
             "ammo_357sig_small_max 108; ammo_45acp_max 270; ammo_50AE_max 72; ammo_556mm_box_max 1350; " +
