@@ -1,0 +1,39 @@
+"GameModes_Server.txt"
+{
+	"gameTypes"
+	{
+		"classic"
+		{
+			"gameModes"
+			{
+				"casual"
+				{
+					"mapgroupsMP"
+					{
+						"mg_dfcs"		""
+					}
+				}
+				"competitive"
+				{
+					"mapgroupsMP"
+					{
+						"mg_dfcs"		""
+					}
+				}
+			}
+		}
+	}
+
+	"mapgroups"
+	{
+		"mg_dfcs"
+		{
+			"name"			"mg_dfcs"
+			"maps"
+			{
+				"kobosh_dfcs_spaceport"		""
+				"kobosh_dfcs_zerodam"		""
+			}
+		}
+	}
+}

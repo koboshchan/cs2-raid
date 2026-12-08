@@ -39,6 +39,7 @@ public sealed partial class ItemSpawner
         Deploy,
         Active,
         RaidEnd,
+        MapVote,
     }
 
     private sealed record SpawnPointDef(float X, float Y, float Z, float Yaw);
@@ -198,6 +199,7 @@ public sealed partial class ItemSpawner
                 $"loot=(hoa:{mapLootHoa.Count},red:{mapLootRed.Count},safe:{mapLootSafe.Count},gen:{mapLootGen.Count})");
         });
         InitializeBridgeState();
+        InitializeMapVote();
 
         RegisterListener<Listeners.OnEntityTakeDamagePre>(OnRaidTakeDamagePre);
         Log("RAID_FF_HOOK Listeners.OnEntityTakeDamagePre registered cleanly (Duo friendly fire blocked)");
@@ -308,11 +310,13 @@ public sealed partial class ItemSpawner
                 Log("EXTRACT_HUD_PRESPAWN ERR " + ex.Message);
             }
             RollAndSpawnBridgeState("map_start");
+            OnMapVoteMapStart();
         });
     }
 
     private void OnRaidMapEnd()
     {
+        OnMapVoteMapEnd();
         ClearMapMetadata();
         DestroyAllTeammateGlows();
         DestroyBridgeEntities();
@@ -514,6 +518,7 @@ public sealed partial class ItemSpawner
             "mp_death_drop_healthshot 0; mp_death_drop_defuser 0; mp_death_drop_c4 0; " +
             "mp_drop_grenade_enable 0; mp_drop_knife_enable 0; " +
             "mp_autoteambalance 0; mp_limitteams 0; mp_roundtime 35; mp_roundtime_defuse 35; " +
+            "mp_ignore_round_win_conditions 1; mp_maxrounds 0; " +
             "ammo_item_limit_healthshot 12; healthshot_health 75; " +
             "ammo_338mag_max 45; ammo_357sig_max 117; ammo_357sig_min_max 108; ammo_357sig_p250_max 117; " +
             "ammo_357sig_small_max 108; ammo_45acp_max 270; ammo_50AE_max 72; ammo_556mm_box_max 1350; " +
@@ -1663,8 +1668,15 @@ public sealed partial class ItemSpawner
         {
             if (now >= raidPhaseEndsAt)
             {
-                ReturnToLobbyPhase();
+                BeginEndMatchMapVote();
             }
+            return;
+        }
+
+        if (raidPhase == RaidPhase.MapVote)
+        {
+            TickMapVotePhase(now);
+            return;
         }
     }
 
@@ -1979,7 +1991,10 @@ public sealed partial class ItemSpawner
                 : $"\x08MIA\x01 (Safe Box: \x10${rp.SafeBoxValue:N0}\x01)";
             Server.PrintToChatAll($"  • {rp.Name} [Squad #{rp.SquadId}]: {tag}");
         }
-        Server.PrintToChatAll($"\x08Returning to Spectator Squad Lobby in {RaidEndSummarySec}s...");
+        string nextVoteMsg = mapVotePool.Count >= 2
+            ? $"\x08Next Map Vote ({string.Join(" / ", mapVotePool.Select(m => m.DisplayName))}) starting in {RaidEndSummarySec}s..."
+            : $"\x08Returning to Spectator Squad Lobby in {RaidEndSummarySec}s...";
+        Server.PrintToChatAll(nextVoteMsg);
         Server.PrintToChatAll("\x04==========================================");
         Log($"RAID_PHASE RaidEnd match={raidMatchId} timedOut={timedOut} mvp={mvp?.Name ?? "none"} mvpVal={mvp?.ExtractedValue ?? 0}");
     }
