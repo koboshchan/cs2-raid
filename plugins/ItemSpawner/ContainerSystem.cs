@@ -262,6 +262,7 @@ public sealed partial class ItemSpawner
             }
             else if (IsDynamicBridgeMap())
             {
+                if (!mapHasEmbeddedMetadata) DiscoverMapMetadata();
                 SpawnSpaceportRaidContainers();
             }
         });
@@ -308,9 +309,9 @@ public sealed partial class ItemSpawner
         ClearWorldContainers();
         Queue<(ContainerTypeDef Def, float X, float Y, float Z, float Pitch, float Yaw, float Roll)> queue = new();
 
-        var activeSpawns = IsZeroDamMap() ? zeroDamContainerSpawns : spaceportContainerSpawns;
-        float minZ = IsZeroDamMap() ? -2500f : -400f;
-        float maxZ = IsZeroDamMap() ? 3500f : 2000f;
+        var activeSpawns = GetActiveContainerSpawns();
+        float minZ = (mapContainerSpawns.Count > 0 || IsZeroDamMap()) ? -4000f : -400f;
+        float maxZ = (mapContainerSpawns.Count > 0 || IsZeroDamMap()) ? 6000f : 2000f;
         if (activeSpawns.Count > 0)
         {
             // Spawn ALL exact map container positions & rotations

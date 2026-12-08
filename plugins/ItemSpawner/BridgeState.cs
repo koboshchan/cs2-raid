@@ -44,13 +44,20 @@ public sealed partial class ItemSpawner
         return map.StartsWith("kobosh_dfcs_zerodam", StringComparison.OrdinalIgnoreCase);
     }
 
-    private BridgeStatesPayload? ActiveDynamicEventData() => IsZeroDamMap() ? damEventData : bridgeData;
+    private BridgeStatesPayload? ActiveDynamicEventData()
+    {
+        if (IsZeroDamMap()) return damEventData;
+        string map = Server.MapName ?? "";
+        if (map.StartsWith("kobosh_dfcs_spaceport", StringComparison.OrdinalIgnoreCase) ||
+            map.StartsWith("df_spaceport_release", StringComparison.OrdinalIgnoreCase))
+            return bridgeData;
+        return null;
+    }
 
     private static bool IsDynamicBridgeMap()
     {
         string map = Server.MapName ?? "";
-        if (map.StartsWith("kobosh_dfcs_spaceport", StringComparison.OrdinalIgnoreCase) ||
-            map.StartsWith("kobosh_dfcs_zerodam", StringComparison.OrdinalIgnoreCase))
+        if (map.StartsWith("kobosh_dfcs_", StringComparison.OrdinalIgnoreCase))
             return true;
         if (!map.StartsWith("df_spaceport_release", StringComparison.OrdinalIgnoreCase))
             return false;

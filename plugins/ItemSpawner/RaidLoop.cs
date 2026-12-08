@@ -187,6 +187,16 @@ public sealed partial class ItemSpawner
         Capabilities.RegisterPluginCapability(CapIsTeammate, () => AreDuoTeammates);
         AddCommand("css_redcheck", "List currently spawned Red / Heart of Africa loose loot on Spaceport", CmdRedCheck);
         AddCommand("css_respawnloot", "Clear and re-roll Spaceport loose raid loot (HoA, Reds, Safes, General)", CmdRespawnLoot);
+        AddCommand("css_mapmeta", "Inspect embedded VMAP info_target gameplay metadata on the current map", (p, cmd) =>
+        {
+            if (!mapHasEmbeddedMetadata) DiscoverMapMetadata();
+            cmd.ReplyToCommand(
+                $"[MapMeta] map={Server.MapName} embedded={mapHasEmbeddedMetadata} " +
+                $"spawns={GetActiveSpawns().Length} (map:{mapSpawns.Count}) " +
+                $"extracts={mapExtractions.Count} levers={GetActiveLevers().Length} " +
+                $"containers={GetActiveContainerSpawns().Count} (map:{mapContainerSpawns.Count}) " +
+                $"loot=(hoa:{mapLootHoa.Count},red:{mapLootRed.Count},safe:{mapLootSafe.Count},gen:{mapLootGen.Count})");
+        });
         InitializeBridgeState();
 
         RegisterListener<Listeners.OnEntityTakeDamagePre>(OnRaidTakeDamagePre);
@@ -274,6 +284,7 @@ public sealed partial class ItemSpawner
 
         AddTimer(1.5f, () =>
         {
+            DiscoverMapMetadata();
             ApplySpaceportRaidCvars();
             ApplySpaceportExposure(spaceportMinExposure, spaceportMaxExposure);
             DisableIndoorWaterTriggers();
@@ -302,6 +313,7 @@ public sealed partial class ItemSpawner
 
     private void OnRaidMapEnd()
     {
+        ClearMapMetadata();
         DestroyAllTeammateGlows();
         DestroyBridgeEntities();
         bridgeStateInitialized = false;
@@ -1607,6 +1619,7 @@ public sealed partial class ItemSpawner
         if (raidPhase == RaidPhase.Active)
         {
             EnsureExtractionLeversAlive();
+            TickDirectExtractions(now);
 
             // Extraction countdown handling & native ExtractHud overlay update
             if (extractionOpen)
@@ -1749,9 +1762,10 @@ public sealed partial class ItemSpawner
         DisableIndoorWaterTriggers();
         RefreshTransmitSplitCache();
 
-        // Assign distinct verified Spaceport spawns per Squad (duos share spawn!)
+        // Assign distinct verified map spawns per Squad (auto-discovered from VMAP info_target or Spaceport fallback!)
         Random rng = new();
-        SpawnPointDef[] shuffledSpawns = SpaceportSpawns.OrderBy(_ => rng.Next()).ToArray();
+        SpawnPointDef[] activeSpawns = GetActiveSpawns();
+        SpawnPointDef[] shuffledSpawns = activeSpawns.OrderBy(_ => rng.Next()).ToArray();
         Dictionary<int, SpawnPointDef> squadSpawns = new();
         int spawnIdx = 0;
 
@@ -1902,7 +1916,14 @@ public sealed partial class ItemSpawner
         Server.PrintToChatAll("\x04[SPACEPORT RAID LIVE]\x01 35:00 on the clock!");
         if (IsDynamicBridgeMap())
             Server.PrintToChatAll(GetBridgeStatusChatLine());
-        Server.PrintToChatAll("\x10• Objective:\x01 Loot Spaceport, pull any \x042 of 4 Extraction Levers [E]\x01 (Blue Room, Centrifuge, Black Chamber, Buoyancy Lab) -> Extract at Central Square Helipad!");
+        if (HasDirectExtractionZones())
+        {
+            Server.PrintToChatAll($"\x10• Objective:\x01 Loot the map and reach any of the \x04{mapExtractions.Count} Extraction Zones\x01 to extract!");
+        }
+        else
+        {
+            Server.PrintToChatAll("\x10• Objective:\x01 Loot Spaceport, pull any \x042 of 4 Extraction Levers [E]\x01 (Blue Room, Centrifuge, Black Chamber, Buoyancy Lab) -> Extract at Central Square Helipad!");
+        }
         Server.PrintToChatAll("\x10• Controls:\x01 \x04[B]\x01 Bag (6x9 + 2x2 Safe Box) | \x04[X]\x01 MediShot | \x04[Middle Mouse]\x01 Operator Ability | \x04[E]\x01 Pick up / Pull Lever");
         Server.PrintToChatAll("\x04==========================================");
         Log($"RAID_PHASE Active match={raidMatchId} levers={activeLevers.Count} worldLoot={worldItems.Count}");
@@ -2070,17 +2091,19 @@ public sealed partial class ItemSpawner
     private void SpawnAllExtractionLevers()
     {
         DestroyActiveLevers();
-        foreach (LeverSpotDef spot in SpaceportLevers)
+        LeverSpotDef[] levers = GetActiveLevers();
+        foreach (LeverSpotDef spot in levers)
         {
             LeverEntityState st = new() { Spot = spot };
             SpawnLeverEntity(st);
             activeLevers.Add(st);
         }
-        Log($"LEVERS_SPAWNED count={activeLevers.Count(l => l.Prop != null && l.Prop.IsValid)}");
+        Log($"LEVERS_SPAWNED count={activeLevers.Count(l => l.Prop != null && l.Prop.IsValid)} totalDefined={levers.Length}");
     }
 
     private void EnsureExtractionLeversAlive()
     {
+        if (GetActiveLevers().Length == 0) return;
         if (activeLevers.Count == 0)
         {
             SpawnAllExtractionLevers();
@@ -2195,7 +2218,7 @@ public sealed partial class ItemSpawner
         if (p == null || !p.IsValid || !p.PawnIsAlive || p.PlayerPawn.Value?.AbsOrigin is not { } pos)
             return (-1, 0);
 
-        bool insideExtract = PointInPolygon(pos.X, pos.Y, ExtractionPoly);
+        bool insideExtract = PointInPolygon(pos.X, pos.Y, GetActiveExtractionPoly());
         return (insideExtract ? 1 : 0, rem);
     }
 
@@ -2211,7 +2234,7 @@ public sealed partial class ItemSpawner
             if (!p.PawnIsAlive || p.PlayerPawn.Value?.AbsOrigin is not { } pos) continue;
             if (!raidPlayers.TryGetValue(p.SteamID, out RaidParticipant? rp) || !rp.Alive || rp.Extracted) continue;
 
-            if (PointInPolygon(pos.X, pos.Y, ExtractionPoly))
+            if (PointInPolygon(pos.X, pos.Y, GetActiveExtractionPoly()))
             {
                 ExtractPlayerNow(p, rp);
                 extractedNow++;
@@ -2372,9 +2395,10 @@ public sealed partial class ItemSpawner
         ItemSelection? seaTearSpec = null;
         try { seaTearSpec = catalog.Select("15080050142"); } catch { }
 
-        // 1. Heart of Africa designated spots (8 spots):
-        //    1.0% Heart of Africa (~7.7% per raid across all 8 spots), 1.5% Sea Tear / Mythic Red, 10% Gold, 15% Purple, 72.5% empty.
-        foreach (LootPointDef pt in lootHoaPoints.OrderBy(_ => rng.Next()))
+        var (activeHoaPts, activeRedPts, activeSafePts, activeGenPts) = GetActiveLootPoints();
+
+        // 1. Heart of Africa designated spots:
+        foreach (LootPointDef pt in activeHoaPts.OrderBy(_ => rng.Next()))
         {
             double r = rng.NextDouble();
             if (r < 0.010) TryQueueSpot(pt, hoaSpec ?? reds[rng.Next(reds.Count)]);
@@ -2383,10 +2407,8 @@ public sealed partial class ItemSpawner
             else if (r < 0.275) TryQueueSpot(pt, purples[rng.Next(purples.Count)]);
         }
 
-        // 2. Spaceport High-Value / Red loose spots (136 spots):
-        //    ~30% spot activation rate (matches HighValueProportion=0.30):
-        //    1.8% Q6 Red (~2.4 expected loose Reds/raid), 7.0% Q5 Gold, 11.2% Q4 Purple, 10.0% Q3 Blue, 70.0% empty.
-        foreach (LootPointDef pt in lootRedPoints.OrderBy(_ => rng.Next()))
+        // 2. High-Value / Red loose spots:
+        foreach (LootPointDef pt in activeRedPts.OrderBy(_ => rng.Next()))
         {
             double r = rng.NextDouble();
             if (r < 0.018) TryQueueSpot(pt, reds[rng.Next(reds.Count)]);
@@ -2395,9 +2417,8 @@ public sealed partial class ItemSpawner
             else if (r < 0.300) TryQueueSpot(pt, blues[rng.Next(blues.Count)]);
         }
 
-        // 3. Big Safe spots (9 spots):
-        //    35% high-value activation (12% Q6 Red / 50% Q5 Gold / 38% Q4 Purple), 45% standard (25% Gold / 50% Purple / 25% Blue), 20% empty.
-        foreach (LootPointDef pt in lootSafePoints.OrderBy(_ => rng.Next()))
+        // 3. Big Safe spots:
+        foreach (LootPointDef pt in activeSafePts.OrderBy(_ => rng.Next()))
         {
             double r = rng.NextDouble();
             if (r < 0.35)
@@ -2416,9 +2437,8 @@ public sealed partial class ItemSpawner
             }
         }
 
-        // 4. General Spaceport loose-loot spots (295 spots):
-        //    15% per-spot activation (~44 spots), weighted White 30% / Green 30% / Blue 22% / Purple 12% / Gold 5% / Red 1%.
-        foreach (LootPointDef pt in lootGeneralPoints.OrderBy(_ => rng.Next()))
+        // 4. General loose-loot spots:
+        foreach (LootPointDef pt in activeGenPts.OrderBy(_ => rng.Next()))
         {
             if (pending.Count >= maxRaidLoose) break;
             if (rng.NextDouble() >= 0.15) continue;
@@ -3139,7 +3159,7 @@ public sealed partial class ItemSpawner
             if (!extractHudSlots.TryGetValue(p.Slot, out ExtractHudSlotState? st))
                 st = extractHudSlots[p.Slot] = new ExtractHudSlotState();
 
-            bool insideExtract = PointInPolygon(pos.X, pos.Y, ExtractionPoly);
+            bool insideExtract = PointInPolygon(pos.X, pos.Y, GetActiveExtractionPoly());
             bool insideWarning = !insideExtract && PointInPolygon(pos.X, pos.Y, WarningPoly);
             int mode = insideExtract ? 1 : (insideWarning ? 2 : 0);
 
