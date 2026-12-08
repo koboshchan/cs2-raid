@@ -20,7 +20,9 @@ public sealed partial class ItemSpawner
     private readonly List<RaidMapOption> mapVotePool = new();
     private readonly List<string> activeMapGroupList = new();
     private readonly Dictionary<ulong, int> fallbackVotes = new(); // steamId -> pool index
+    private readonly Dictionary<ulong, int> nativePlayerVotes = new(); // steamId -> pool index
     private bool nativeIntermissionTriggered;
+    private bool nativeChangelevelScheduled;
     private bool fallbackVoteActive;
     private float fallbackVoteEndsAt;
     private int lastFallbackVoteAnnouncedSec = -1;
@@ -38,6 +40,7 @@ public sealed partial class ItemSpawner
     {
         RegisterEventHandler<EventCsIntermission>(OnNativeCsIntermission, HookMode.Pre);
         RegisterEventHandler<EventEndmatchMapvoteSelectingMap>(OnNativeMapVoteSelectingMap);
+        AddCommandListener("endmatch_votenextmap", OnClientNativeVoteCommand, HookMode.Pre);
 
         AddCommand("css_mapvote", "Start or inspect the end-of-raid native map vote (admin/dev test)", CmdMapVote);
         AddCommand("css_vote", "Cast a map vote during fallback map vote: !vote <1|2|3>", CmdCastFallbackVote);
@@ -53,8 +56,10 @@ public sealed partial class ItemSpawner
     {
         mapVoteEpoch++;
         nativeIntermissionTriggered = false;
+        nativeChangelevelScheduled = false;
         fallbackVoteActive = false;
         fallbackVotes.Clear();
+        nativePlayerVotes.Clear();
         lastFallbackVoteAnnouncedSec = -1;
         RefreshMapVotePool();
 
@@ -71,8 +76,10 @@ public sealed partial class ItemSpawner
     {
         mapVoteEpoch++;
         nativeIntermissionTriggered = false;
+        nativeChangelevelScheduled = false;
         fallbackVoteActive = false;
         fallbackVotes.Clear();
+        nativePlayerVotes.Clear();
     }
 
     private void RefreshMapVotePool()
@@ -259,8 +266,10 @@ public sealed partial class ItemSpawner
         mapVoteEpoch++;
         int epoch = mapVoteEpoch;
         nativeIntermissionTriggered = false;
+        nativeChangelevelScheduled = false;
         fallbackVoteActive = false;
         fallbackVotes.Clear();
+        nativePlayerVotes.Clear();
 
         string mapLabels = string.Join(" / ", mapVotePool.Select(m => m.DisplayName));
         Server.PrintToChatAll($"\x04[DFCS Map Vote]\x01 Raid finished! Starting native map vote ({mapLabels}) for \x10{MapVoteDurationSec}s\x01!");
@@ -354,24 +363,132 @@ public sealed partial class ItemSpawner
         int slotIdx = 0;
         foreach (ref int option in proxy.GameRules.EndMatchMapGroupVoteOptions)
         {
-            if (slotIdx < validIndices.Count)
-            {
-                option = validIndices[slotIdx];
-            }
-            else
-            {
-                option = -1;
-            }
+            option = slotIdx < validIndices.Count ? validIndices[slotIdx] : -1;
             slotIdx++;
         }
+        int typeIdx = 0;
+        foreach (ref int vt in proxy.GameRules.EndMatchMapGroupVoteTypes)
+        {
+            vt = typeIdx < validIndices.Count ? 0 : -1;
+            typeIdx++;
+        }
+        try { Utilities.SetStateChanged(proxy, "CCSGameRulesProxy", "m_pGameRules"); } catch { }
 
         Log($"MAPVOTE_INTERMISSION_NATIVE applied=[{string.Join(",", validIndices)}] pool=[{string.Join(",", mapVotePool.Select(m => m.MapName))}]");
+
+        // Safety timer: if EventEndmatchMapvoteSelectingMap doesn't trigger changelevel in time, resolve from votes!
+        int epoch = mapVoteEpoch;
+        AddTimer(MapVoteDurationSec + 3.0f, () =>
+        {
+            if (mapVoteEpoch != epoch || raidPhase != RaidPhase.MapVote || nativeChangelevelScheduled) return;
+            ResolveAndExecuteNativeVoteWinner("safety_timer");
+        });
+    }
+
+    private HookResult OnClientNativeVoteCommand(CCSPlayerController? player, CommandInfo info)
+    {
+        if (player == null || !player.IsValid || player.IsBot) return HookResult.Continue;
+        if (raidPhase != RaidPhase.MapVote) return HookResult.Continue;
+        if (info.ArgCount < 2 || !int.TryParse(info.GetArg(1), out int rawIdx)) return HookResult.Continue;
+
+        // CS2 sends endmatch_votenextmap <slotIndex> (0..N-1 in EndMatchMapGroupVoteOptions)
+        int poolIdx = rawIdx;
+        if (poolIdx < 0 || poolIdx >= mapVotePool.Count)
+        {
+            poolIdx = mapVotePool.FindIndex(m => m.MapGroupIndex == rawIdx);
+        }
+        if (poolIdx >= 0 && poolIdx < mapVotePool.Count)
+        {
+            nativePlayerVotes[player.SteamID] = poolIdx;
+            RaidMapOption opt = mapVotePool[poolIdx];
+            int tally = nativePlayerVotes.Values.Count(v => v == poolIdx);
+            Server.PrintToChatAll($"\x04[DFCS Map Vote]\x01 {player.PlayerName} voted for \x10{opt.DisplayName}\x01 ({tally} vote{(tally == 1 ? "" : "s")}).");
+            Log($"MAPVOTE_CLIENT_VOTE steam={player.SteamID} name={player.PlayerName} raw={rawIdx} poolIdx={poolIdx} map={opt.MapName}");
+        }
+        return HookResult.Continue;
     }
 
     private HookResult OnNativeMapVoteSelectingMap(EventEndmatchMapvoteSelectingMap @event, GameEventInfo info)
     {
-        Log($"MAPVOTE_NATIVE_SELECTING count={@event.Count} slot1={@event.Slot1} slot2={@event.Slot2} slot3={@event.Slot3}");
+        Log($"MAPVOTE_NATIVE_SELECTING count={@event.Count} slot1={@event.Slot1} slot2={@event.Slot2} slot3={@event.Slot3} recordedVotes={nativePlayerVotes.Count}");
+        if (raidPhase == RaidPhase.MapVote && !nativeChangelevelScheduled)
+        {
+            ResolveAndExecuteNativeVoteWinner("selecting_event");
+        }
         return HookResult.Continue;
+    }
+
+    private void ResolveAndExecuteNativeVoteWinner(string reason)
+    {
+        if (nativeChangelevelScheduled || mapVotePool.Count == 0) return;
+        nativeChangelevelScheduled = true;
+
+        // Also harvest native EndMatchNextMapVote from any connected player who clicked without firing listener
+        foreach (CCSPlayerController p in GetHumanPlayers())
+        {
+            if (nativePlayerVotes.ContainsKey(p.SteamID)) continue;
+            try
+            {
+                int v = p.EndMatchNextMapVote;
+                if (v >= 0 && v < mapVotePool.Count)
+                {
+                    nativePlayerVotes[p.SteamID] = v;
+                    Log($"MAPVOTE_HARVEST_PROP steam={p.SteamID} vote={v} map={mapVotePool[v].MapName}");
+                }
+            }
+            catch { }
+        }
+
+        int bestIdx = -1;
+        int bestVotes = 0;
+        for (int i = 0; i < mapVotePool.Count; i++)
+        {
+            int count = nativePlayerVotes.Values.Count(v => v == i);
+            if (count > bestVotes)
+            {
+                bestVotes = count;
+                bestIdx = i;
+            }
+        }
+
+        // If nobody voted, rotate to the next map (not the same map!)
+        if (bestIdx < 0)
+        {
+            int curIdx = mapVotePool.FindIndex(m => string.Equals(m.MapName, Server.MapName, StringComparison.OrdinalIgnoreCase));
+            bestIdx = curIdx >= 0 ? (curIdx + 1) % mapVotePool.Count : 0;
+        }
+
+        RaidMapOption winner = mapVotePool[bestIdx];
+        Log($"MAPVOTE_NATIVE_WINNER reason={reason} map={winner.MapName} display={winner.DisplayName} votes={bestVotes} totalVotes={nativePlayerVotes.Count}");
+        Server.PrintToChatAll($"\x04[DFCS Map Vote]\x01 Next map: \x10{winner.DisplayName}\x01 ({bestVotes} vote{(bestVotes == 1 ? "" : "s")})! Loading...");
+
+        // Update CS2 GameRules winner & nextlevel so engine agrees with our explicit changelevel!
+        try
+        {
+            CCSGameRulesProxy? proxy = Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules").FirstOrDefault();
+            if (proxy != null && proxy.IsValid && proxy.GameRules != null)
+            {
+                proxy.GameRules.EndMatchMapVoteWinner = bestIdx;
+                Utilities.SetStateChanged(proxy, "CCSGameRulesProxy", "m_pGameRules");
+            }
+        }
+        catch { }
+
+        Server.ExecuteCommand($"nextlevel {winner.MapName}; mp_match_end_changelevel 0; mp_match_end_restart 0;");
+
+        int epoch = mapVoteEpoch;
+        AddTimer(1.8f, () =>
+        {
+            if (mapVoteEpoch != epoch) return;
+            if (winner.MapName.StartsWith("workshop/", StringComparison.OrdinalIgnoreCase))
+            {
+                Server.ExecuteCommand($"ds_workshop_changelevel {winner.MapName}");
+            }
+            else
+            {
+                Server.ExecuteCommand($"changelevel {winner.MapName}");
+            }
+        });
     }
 
     // -------------------------------------------------------------------------
