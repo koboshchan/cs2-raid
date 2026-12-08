@@ -11,8 +11,7 @@
     "searchTimePerItem": 0.75,
     "categories": [
       "tools",
-      "energy",
-      "electronics"
+      "energy"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_box_983/props_collect_983_3P.uasset",
     "clips": {
@@ -35,8 +34,7 @@
     "searchTimePerItem": 0.75,
     "categories": [
       "tools",
-      "energy",
-      "electronics"
+      "energy"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/collect_box_540/props_collect_box_540_3P.uasset",
     "clips": {
@@ -61,8 +59,8 @@
       "repair",
       "tools",
       "medical",
-      "energy",
-      "craft"
+      "meds",
+      "energy"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/Props_Collect_box_542/Props_Collect_box_542_2_3P.uasset",
     "clips": {
@@ -85,9 +83,7 @@
     "searchTimePerItem": 0.75,
     "categories": [
       "repair",
-      "tools",
-      "energy",
-      "electronics"
+      "tools"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/Props_Collect_box_542/Props_Collect_Box_542_3P.uasset",
     "clips": {
@@ -157,7 +153,7 @@
     "categories": [
       "intel",
       "electronics",
-      "craft",
+      "treasure",
       "keycard"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_box_545/props_collect_box_545_3P.uasset",
@@ -181,9 +177,8 @@
     "searchTimePerItem": 3.0,
     "categories": [
       "treasure",
-      "craft",
-      "electronics",
-      "intel"
+      "intel",
+      "electronics"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_box_546/props_collect_box_546_02_3P.uasset",
     "clips": {
@@ -206,9 +201,8 @@
     "searchTimePerItem": 3.0,
     "categories": [
       "treasure",
-      "craft",
-      "electronics",
-      "intel"
+      "intel",
+      "electronics"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_box_546/props_collect_box_546_3P.uasset",
     "clips": {
@@ -230,7 +224,7 @@
     "gridH": 4,
     "searchTimePerItem": 0.75,
     "categories": [
-      "craft",
+      "treasure",
       "household",
       "electronics",
       "intel"
@@ -255,10 +249,10 @@
     "gridH": 4,
     "searchTimePerItem": 0.75,
     "categories": [
-      "keycard",
-      "intel",
       "household",
-      "meds"
+      "intel",
+      "meds",
+      "keycard"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_box_549/props_collect_box_549_3P.uasset",
     "clips": {
@@ -355,7 +349,6 @@
       "electronics",
       "energy",
       "tools",
-      "craft",
       "treasure"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_box_657/props_collect_box_657_3P.uasset",
@@ -379,8 +372,7 @@
     "searchTimePerItem": 0.75,
     "categories": [
       "electronics",
-      "intel",
-      "household"
+      "intel"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_computerbag_923/props_collect_computerbag_923_3P.uasset",
     "clips": {
@@ -404,8 +396,7 @@
     "categories": [
       "household",
       "tools",
-      "electronics",
-      "craft"
+      "electronics"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_express_box_894/props_collect_express_box_894_1P.uasset",
     "clips": {
@@ -428,10 +419,9 @@
     "searchTimePerItem": 0.75,
     "categories": [
       "electronics",
+      "energy",
       "tools",
-      "craft",
-      "medical",
-      "energy"
+      "medical"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_flightcase_924/props_collect_flightcase_924_3P.uasset",
     "clips": {
@@ -480,9 +470,8 @@
     "searchTimePerItem": 0.75,
     "categories": [
       "treasure",
-      "craft",
-      "electronics",
-      "intel"
+      "intel",
+      "electronics"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_SmallSafeBox_802/props_collect_SmallSafeBox_802_3P.uasset",
     "clips": {
@@ -505,9 +494,9 @@
     "searchTimePerItem": 0.75,
     "categories": [
       "treasure",
-      "craft",
       "electronics",
-      "medical"
+      "medical",
+      "energy"
     ],
     "mesh": "DeltaForce/Content/Models/Props/container/props_Container_ArknightsSupplies_1246/props_Container_ArknightsSupplies_1246_3P.uasset",
     "clips": {
@@ -554,8 +543,7 @@
     "categories": [
       "household",
       "tools",
-      "energy",
-      "craft"
+      "energy"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/Dupmster/SM_GEN_Construction_Dupmster.uasset",
     "clips": {
@@ -579,8 +567,7 @@
     "categories": [
       "household",
       "tools",
-      "meds",
-      "craft"
+      "food"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/SM_GEN_Feature_Carton_01/SM_GEN_Feature_Carton_01.uasset",
     "clips": {
@@ -601,9 +588,7 @@
     "categories": [
       "repair",
       "tools",
-      "electronics",
-      "energy",
-      "treasure"
+      "electronics"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_box_557/props_collect_box_557_3P.uasset",
     "clips": {
@@ -624,9 +609,8 @@
     "categories": [
       "treasure",
       "household",
-      "craft",
-      "keycard",
-      "electronics"
+      "electronics",
+      "keycard"
     ],
     "mesh": "DeltaForce/Content/Models/Props/BoxFill/SM_Feature_Nest_01egg/SM_Feature_Nest_01_3P.uasset",
     "clips": {
@@ -647,9 +631,8 @@
     "categories": [
       "household",
       "intel",
-      "keycard",
       "tools",
-      "electronics"
+      "keycard"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/props_container_Locker_797/props_container_Locker_797_3P.uasset",
     "clips": {
@@ -670,9 +653,8 @@
     "categories": [
       "household",
       "food",
-      "medical",
-      "tools",
-      "craft"
+      "meds",
+      "tools"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/Bag/SM_GEN_Feature_Day_Bag_01/SM_GEN_Feature_Day_Bag_01.uasset",
     "clips": {
@@ -713,8 +695,7 @@
     "categories": [
       "intel",
       "electronics",
-      "household",
-      "craft"
+      "household"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/props_collect_box_655/props_collect_box_655_3P.uasset",
     "clips": {
@@ -756,7 +737,6 @@
     "categories": [
       "household",
       "food",
-      "craft",
       "tools"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/SM_Feature_TrashCan_01/SM_Feature_TrashCan_01.uasset",
@@ -777,9 +757,8 @@
     "searchTimePerItem": 0.65,
     "categories": [
       "household",
-      "craft",
       "electronics",
-      "treasure"
+      "food"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/suitcase/SM_GEN_Furniture_suitcase_01.uasset",
     "clips": {
@@ -798,9 +777,7 @@
     "gridH": 5,
     "searchTimePerItem": 0.65,
     "categories": [
-      "food",
-      "household",
-      "energy"
+      "food"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/machine/SM_GEN_Feature_vending_machine01.uasset",
     "clips": {
@@ -820,8 +797,7 @@
     "searchTimePerItem": 0.65,
     "categories": [
       "food",
-      "medical",
-      "household"
+      "medical"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/Icebox/fridge.uasset",
     "clips": {
@@ -842,8 +818,7 @@
     "categories": [
       "household",
       "treasure",
-      "keycard",
-      "craft"
+      "keycard"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/SM_GEN_Feature_Closestool_01/SM_GEN_Feature_Closestool_01.uasset",
     "clips": {
@@ -862,10 +837,9 @@
     "gridH": 4,
     "searchTimePerItem": 0.65,
     "categories": [
-      "keycard",
-      "intel",
       "household",
-      "craft"
+      "intel",
+      "keycard"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_box_548/props_collect_box_548_3P.uasset",
     "clips": {
@@ -884,10 +858,10 @@
     "gridH": 4,
     "searchTimePerItem": 0.65,
     "categories": [
-      "keycard",
-      "intel",
       "medical",
-      "electronics"
+      "meds",
+      "intel",
+      "keycard"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/props_collect_box_660/props_collect_box_660_3P.uasset",
     "clips": {
@@ -926,10 +900,10 @@
     "gridH": 4,
     "searchTimePerItem": 0.75,
     "categories": [
-      "treasure",
       "electronics",
       "repair",
-      "tools"
+      "tools",
+      "energy"
     ],
     "mesh": "DeltaForce/Content/Models/Props/container/props_Container_ArknightsSupplies_1246/props_Container_ArknightsSupplies_1246_3P.uasset",
     "clips": {
@@ -950,8 +924,8 @@
     "categories": [
       "medical",
       "energy",
-      "keycard",
-      "intel"
+      "intel",
+      "keycard"
     ],
     "mesh": "DeltaForce/Content/Models/Props/container/Prop_Container_ProtectionSuit_1454/Prop_Container_ProtectionSuit_1454_1P.uasset",
     "clips": {
@@ -993,7 +967,6 @@
     "categories": [
       "tools",
       "energy",
-      "craft",
       "repair"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/Prop_Container_MetalBox_1517/Prop_Container_MetalBox_1517_3P.uasset",
@@ -1057,10 +1030,9 @@
     "gridH": 4,
     "searchTimePerItem": 0.65,
     "categories": [
+      "household",
       "tools",
-      "energy",
-      "craft",
-      "household"
+      "energy"
     ],
     "mesh": "DeltaForce/Content/Models/SceneObjects/Prop_Container_WasteContainer_1560/Prop_Container_WasteContainer_1560_3P.uasset",
     "clips": {
@@ -1079,8 +1051,7 @@
     "gridH": 4,
     "searchTimePerItem": 0.8,
     "categories": [
-      "treasure",
-      "craft"
+      "treasure"
     ],
     "mesh": "DeltaForce/Content/Models/Props/Collect/SM_Feature_Goldcoins_01/SM_Feature_Goldcoins_01.uasset",
     "clips": {

@@ -609,14 +609,6 @@ public sealed partial class ItemSpawner
             : (cal.SingleStandardTier ? AmmoTier.Lv6 : AmmoTier.Lv4);
 
         SetText("aw_caliber", $"{cal.DisplayName.ToUpperInvariant()}  //  {sess.WeaponName.ToUpperInvariant()}");
-        int magSize = Math.Max(1, sess.MagSize > 0 ? sess.MagSize : cal.DefaultMagSize);
-
-        static string FormatMagsLeft(int rounds, int mSize)
-        {
-            if (rounds <= 0) return "0";
-            int mags = (rounds + mSize - 1) / mSize; // ceiling: 40/30 -> 2M, 30/30 -> 1M, 29/30 -> 1M
-            return $"{mags}M";
-        }
 
         if (cal.SingleStandardTier)
         {
@@ -625,7 +617,7 @@ public sealed partial class ItemSpawner
             SetCls(AmmoWheelRootId, "TierLv3", false);
             SetCls(AmmoWheelRootId, "TierLv4", false);
             SetCls(AmmoWheelRootId, "TierLv5", true);
-            SetText("aw_a_cnt", FormatMagsLeft(awpRds, magSize));
+            SetText("aw_a_cnt", awpRds.ToString());
         }
         else
         {
@@ -641,12 +633,12 @@ public sealed partial class ItemSpawner
             SetCls(AmmoWheelRootId, "EmptyLv4", r4 <= 0);
             SetCls(AmmoWheelRootId, "EmptyLv5", r5 <= 0);
 
-            SetText("aw_3_lbl", (loadedTier == AmmoTier.Lv3 ? "> " : "") + $"{cal.NameLv3} ({r3})");
-            SetText("aw_3_cnt", FormatMagsLeft(r3, magSize));
-            SetText("aw_4_lbl", (loadedTier == AmmoTier.Lv4 ? "> " : "") + $"{cal.NameLv4} ({r4})");
-            SetText("aw_4_cnt", FormatMagsLeft(r4, magSize));
-            SetText("aw_5_lbl", (loadedTier == AmmoTier.Lv5 ? "> " : "") + $"{cal.NameLv5} ({r5})");
-            SetText("aw_5_cnt", FormatMagsLeft(r5, magSize));
+            SetText("aw_3_lbl", (loadedTier == AmmoTier.Lv3 ? "> " : "") + cal.NameLv3);
+            SetText("aw_3_cnt", r3.ToString());
+            SetText("aw_4_lbl", (loadedTier == AmmoTier.Lv4 ? "> " : "") + cal.NameLv4);
+            SetText("aw_4_cnt", r4.ToString());
+            SetText("aw_5_lbl", (loadedTier == AmmoTier.Lv5 ? "> " : "") + cal.NameLv5);
+            SetText("aw_5_cnt", r5.ToString());
         }
     }
 

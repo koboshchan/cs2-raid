@@ -39,7 +39,9 @@ public sealed record ItemSelection(
     int Value,
     float WeightKg,
     string CategoryTag,
-    string? IconClass = null);
+    string? IconClass = null,
+    int TagMain = 0,
+    int TagSub = 0);
 
 public sealed record EnrichedItemMeta(
     string? NameEn,
@@ -419,7 +421,7 @@ public sealed class ItemCatalog
                      string.Equals(tag, "MED", StringComparison.OrdinalIgnoreCase);
         double divisor = isMed ? 100.0 : 200.0;
         int ssgVal = Math.Max(1, (int)Math.Round(val / divisor));
-        return new ItemSelection(entry.Id, entry.Name, displayName, asset.Model!, entry.Quality, entry.Section, w, h, ssgVal, kg, tag, iconClass);
+        return new ItemSelection(entry.Id, entry.Name, displayName, asset.Model!, entry.Quality, entry.Section, w, h, ssgVal, kg, tag, iconClass, entry.TagMain, entry.TagSub);
     }
 
     private static (int W, int H, int Value, float Weight, string Tag) ComputeItemSpec(CatalogEntry entry, string name)

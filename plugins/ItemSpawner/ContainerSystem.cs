@@ -568,27 +568,69 @@ public sealed partial class ItemSpawner
         }
     }
 
+    private static readonly string[] FoodKeywords =
+    {
+        "coffee", "caviar", "champagne", "tea", "wine", "cola", "water", "apple", "yogurt",
+        "protein", "chocolate", "canned", "milk", "sugar", "salt", "spice", "juice", "drink",
+        "beverage", "snack", "beef", "pork", "ration", "oat", "biscuit", "honey", "jam",
+        "soda", "beer", "whiskey"
+    };
+
     private static string InferItemCategory(ItemSelection x)
     {
-        if (x.Id.StartsWith("1505", StringComparison.Ordinal) || x.Section.Equals("keycards", StringComparison.OrdinalIgnoreCase)) return "keycard";
-        if (x.Id.StartsWith("1406", StringComparison.Ordinal)) return "repair";
-        if (x.Id.StartsWith("1402", StringComparison.Ordinal) || x.Id.StartsWith("1403", StringComparison.Ordinal) || x.Id.StartsWith("1404", StringComparison.Ordinal) || x.Id.StartsWith("1405", StringComparison.Ordinal)) return "meds";
-        if (x.Id.StartsWith("1501", StringComparison.Ordinal)) return "household";
-        if (x.Id.StartsWith("1502", StringComparison.Ordinal)) return "tools";
-        if (x.Id.StartsWith("1503", StringComparison.Ordinal)) return "electronics";
-        if (x.Id.StartsWith("1504", StringComparison.Ordinal)) return "medical";
-        if (x.Id.StartsWith("1506", StringComparison.Ordinal)) return "energy";
-        if (x.Id.StartsWith("1507", StringComparison.Ordinal)) return "intel";
-        if (x.Id.StartsWith("1508", StringComparison.Ordinal)) return x.Quality >= 6 ? "treasure" : "craft";
-        string tag = (x.CategoryTag ?? "").ToUpperInvariant();
-        if (tag is "TECH") return "electronics";
-        if (tag is "MED") return "medical";
-        if (tag is "INTEL") return "intel";
-        if (tag is "KEY") return "keycard";
-        if (tag is "REPAIR") return "repair";
-        if (tag is "FUEL") return "energy";
-        if (tag is "RED" or "GOLD" or "LUXURY") return "treasure";
-        return "household";
+        string id = x.Id;
+        // Strictly exclude event/seasonal/menu/discarded/unimplemented equipment & raw DF ammo icons
+        if (id.StartsWith("1499", StringComparison.Ordinal) ||
+            id.StartsWith("1520", StringComparison.Ordinal) ||
+            id.StartsWith("1530", StringComparison.Ordinal) ||
+            id.StartsWith("1611", StringComparison.Ordinal) ||
+            id.StartsWith("1901", StringComparison.Ordinal) ||
+            id.StartsWith("2001", StringComparison.Ordinal) ||
+            id.StartsWith("2009", StringComparison.Ordinal) ||
+            id.StartsWith("1101", StringComparison.Ordinal) ||
+            id.StartsWith("1105", StringComparison.Ordinal) ||
+            id.StartsWith("1107", StringComparison.Ordinal) ||
+            id.StartsWith("1108", StringComparison.Ordinal) ||
+            id.StartsWith("1109", StringComparison.Ordinal) ||
+            id.StartsWith("1112", StringComparison.Ordinal) ||
+            id.StartsWith("37", StringComparison.Ordinal))
+            return "";
+
+        // Official Delta Force GameItem TagFilterMain / TagFilterSub classification
+        if (x.TagMain == 1)
+        {
+            switch (x.TagSub)
+            {
+                case 101: return "electronics";
+                case 102: return "medical";
+                case 103: return "tools";
+                case 104: return "intel";
+                case 105:
+                {
+                    if (id.StartsWith("1506", StringComparison.Ordinal)) return "food";
+                    string nm = (x.DisplayName ?? "").ToLowerInvariant();
+                    for (int i = 0; i < FoodKeywords.Length; i++)
+                        if (nm.Contains(FoodKeywords[i], StringComparison.Ordinal)) return "food";
+                    return "household";
+                }
+                case 106: return "food";
+                case 107: return "treasure";
+                case 108: return "energy";
+                default: return ""; // excludes seasonal/event sub-tags (109, 102092)
+            }
+        }
+        if (x.TagMain == 7)
+        {
+            if (x.TagSub == 701) return "meds";
+            if (x.TagSub == 702) return "repair";
+            return "";
+        }
+        if (x.TagMain == 8)
+        {
+            // Space City keycards ONLY (TagFilterSub == 803); exclude Zero Dam / Layali / Brakkesh / Tide Prison
+            return x.TagSub == 803 ? "keycard" : "";
+        }
+        return "";
     }
 
     private void RollContainerLoot(WorldContainerInstance inst)
@@ -633,6 +675,21 @@ public sealed partial class ItemSpawner
         }
 
         HashSet<string> cats = new(inst.Def.Categories, StringComparer.OrdinalIgnoreCase);
+        // Normalize legacy "craft" alias into DF's official "tools" / "treasure" categories if present
+        if (cats.Remove("craft") && cats.Count == 0) cats.Add("tools");
+
+        // Pre-build STRICT per-container pool from official DF TagFilterMain/TagFilterSub — NEVER fall back to all items!
+        List<ItemSelection> catPool = new();
+        List<ItemSelection> keyPool = new();
+        foreach (ItemSelection item in all)
+        {
+            string ic = InferItemCategory(item);
+            if (ic.Length == 0 || !cats.Contains(ic)) continue;
+            if (ic == "keycard") keyPool.Add(item);
+            else catPool.Add(item);
+        }
+        if (catPool.Count == 0 && keyPool.Count > 0)
+            catPool.AddRange(keyPool);
         bool TryPlace(ItemSelection spec, out int px, out int py, out int pw, out int ph)
         {
             foreach (var (cw, ch) in new[] { (spec.GridW, spec.GridH), (spec.GridH, spec.GridW) })
@@ -689,11 +746,18 @@ public sealed partial class ItemSpawner
 
         for (int attempt = 0; attempt < targetCount * 4 && inst.Items.Count < targetCount && inst.Items.Count < MaxContainerUiSlots; attempt++)
         {
+            if (catPool.Count == 0) break;
             int q = RollQuality(inst.Def.Tier);
-            var pool = all.Where(x => x.Quality == q && cats.Contains(InferItemCategory(x))).ToList();
-            if (pool.Count == 0) pool = all.Where(x => x.Quality == q && !x.Id.StartsWith("1505", StringComparison.Ordinal)).ToList();
-            if (pool.Count == 0) pool = all.Where(x => x.Quality == q).ToList();
-            if (pool.Count == 0) pool = all;
+            bool rollKeycard = keyPool.Count > 0 && cats.Contains("keycard") && rng.NextDouble() < 0.08;
+            List<ItemSelection> srcPool = rollKeycard ? keyPool : catPool;
+
+            // Match exact quality inside this container's authentic category pool; if absent, relax ONLY quality (never leave srcPool!)
+            List<ItemSelection> pool = srcPool.Where(x => x.Quality == q).ToList();
+            for (int delta = 1; pool.Count == 0 && delta <= 5; delta++)
+            {
+                pool = srcPool.Where(x => x.Quality == q - delta || x.Quality == q + delta).ToList();
+            }
+            if (pool.Count == 0) pool = srcPool;
 
             ItemSelection pick = pool[rng.Next(pool.Count)];
             if (TryPlace(pick, out int px, out int py, out int pw, out int ph))
@@ -737,6 +801,36 @@ public sealed partial class ItemSpawner
         }
     }
 
+    private static bool HasContainerLineOfSight(CCSPlayerPawn pawn, Vector eyePos, WorldContainerInstance c)
+    {
+        // Test 2 heights on the container (upper/center & mid-low) so small table lips don't false-block while solid walls always block!
+        float[] zOffsets = c.IsCorpse ? new[] { 16f, 6f } : new[] { 28f, 12f };
+        for (int i = 0; i < zOffsets.Length; i++)
+        {
+            float dx = c.Pos.X - eyePos.X;
+            float dy = c.Pos.Y - eyePos.Y;
+            float dz = (c.Pos.Z + zOffsets[i]) - eyePos.Z;
+            float dist = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist < 16f) return true;
+            float horiz = MathF.Sqrt(dx * dx + dy * dy);
+            float pitch = (float)(-Math.Atan2(dz, horiz) * 180.0 / Math.PI);
+            float yaw = (float)(Math.Atan2(dy, dx) * 180.0 / Math.PI);
+            try
+            {
+                var tr = Trace.TraceShape(eyePos, new QAngle(pitch, yaw, 0f), pawn);
+                if (!tr.DidHit()) return true;
+                float hitDist = tr.Fraction * 8192f;
+                // Allow hitting the container prop itself (within 28 units of target center)
+                if (hitDist >= dist - 28f) return true;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private WorldContainerInstance? FindLookedContainer(CCSPlayerController player, out float distOut)
     {
         distOut = float.MaxValue;
@@ -772,6 +866,7 @@ public sealed partial class ItemSpawner
             float score = dist * (1.25f - dot) * (c.IsCorpse ? 0.85f : 1.0f);
             if (score < bestScore)
             {
+                if (!HasContainerLineOfSight(pawn, eyePos, c)) continue;
                 bestScore = score;
                 best = c;
                 distOut = dist;
