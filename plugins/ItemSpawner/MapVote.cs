@@ -26,12 +26,12 @@ public sealed partial class ItemSpawner
     private int lastFallbackVoteAnnouncedSec = -1;
     private int mapVoteEpoch;
 
-    // Canonical DFCS raid map rotation: Spaceport, Zero Dam, Jail (auto-included once installed or configured!)
+    // Canonical DFCS raid map rotation: Spaceport, Zero Dam, Tide Prison (auto-included once installed or configured!)
     private static readonly (string Key, string DisplayName, string[] Candidates)[] CanonicalRaidMaps =
     {
-        ("spaceport", "Spaceport", new[] { "kobosh_dfcs_spaceport_dev_0293d40", "kobosh_dfcs_spaceport", "df_spaceport_release30_0" }),
-        ("dam",       "Zero Dam",  new[] { "kobosh_dfcs_zerodam" }),
-        ("jail",      "Tide Prison (Jail)", new[] { "kobosh_dfcs_jail", "kobosh_dfcs_tideprison" }),
+        ("spaceport",  "Spaceport",   new[] { "kobosh_dfcs_spaceport_dev_0293d40", "kobosh_dfcs_spaceport", "df_spaceport_release30_0" }),
+        ("dam",        "Zero Dam",    new[] { "kobosh_dfcs_zerodam" }),
+        ("tideprison", "Tide Prison", new[] { "kobosh_dfcs_tideprison" }),
     };
 
     private void InitializeMapVote()
@@ -176,7 +176,7 @@ public sealed partial class ItemSpawner
         string lo = mapName.ToLowerInvariant();
         if (lo.Contains("spaceport")) return "Spaceport";
         if (lo.Contains("zerodam") || lo.Contains("dam")) return "Zero Dam";
-        if (lo.Contains("jail") || lo.Contains("prison")) return "Tide Prison (Jail)";
+        if (lo.Contains("tideprison") || lo.Contains("prison") || lo.Contains("jail")) return "Tide Prison";
         return mapName;
     }
 
