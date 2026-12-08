@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Linq;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Entities.Constants;
+using CounterStrikeSharp.API.Modules.UserMessages;
 using CounterStrikeSharp.API.Modules.Utils;
 
 public sealed partial class ItemSpawner
@@ -18,6 +20,7 @@ public sealed partial class ItemSpawner
     {
         public bool Swimming;
         public bool InWater;
+        public bool EyesSubmerged;
         public float LastInWaterAt;
         public float LastSurfaceVaultAt;
         public float CurrentSurfaceZ;
@@ -26,14 +29,15 @@ public sealed partial class ItemSpawner
     }
 
     private const float WaterGridCellSize = 512f;
-    private const float SwimMaxSpeed = 195f;
+    private const float SwimMaxSpeed = 205f;
     private const float SwimAccel = 14.0f;
     private const float SwimDrag = 6.0f;
-    private const float SwimUpSpeed = 175f;
-    private const float SwimDiveSpeed = 165f;
-    private const float SurfaceVaultZ = 315f;
-    private const float SwimDepthThreshold = 30f; // feet depth below surface to transition from wading to swimming
-    private const float FloatEyeClearance = 46f;  // chest/neck depth while treading water at surface
+    private const float SwimUpSpeed = 195f;
+    private const float SwimDiveSpeed = 170f;
+    private const float SurfaceVaultZ = 455f;
+    private const float SwimDepthThreshold = 28f; // feet depth below surface to transition from wading to swimming
+    private const float FloatEyeClearance = 38f;  // chest/neck depth while treading water at surface
+    private const float PlayerEyeOffsetZ = 56f;   // eye height above feet for underwater overlay trigger
 
     private readonly List<WaterZoneAabb> waterZones = new();
     private readonly Dictionary<(int gx, int gy), List<int>> waterSpatialGrid = new();
@@ -71,9 +75,44 @@ public sealed partial class ItemSpawner
         }
     }
 
+    private void SendUnderwaterOverlay(CCSPlayerController player, bool submerged)
+    {
+        try
+        {
+            if (player == null || !player.IsValid || player.IsBot) return;
+            // CUserMessageFade (UM_Fade = 106): duration (uint32), hold_time (uint32), flags (uint32), color (fixed32 RGBA)
+            UserMessage? fade = UserMessage.FromId(106);
+            if (fade == null) return;
+            const uint packedTeal = 14u | (78u << 8) | (102u << 16) | (120u << 24);
+            if (submerged)
+            {
+                // FFADE_OUT (0x02) | FFADE_STAYOUT (0x08) | FFADE_PURGE (0x10)
+                fade.SetUInt("duration", 140u);
+                fade.SetUInt("hold_time", 60000u);
+                fade.SetUInt("flags", 0x0002u | 0x0008u | 0x0010u);
+                fade.SetUInt("color", packedTeal);
+            }
+            else
+            {
+                // FFADE_IN (0x01) | FFADE_PURGE (0x10) -> smoothly clear underwater tint
+                fade.SetUInt("duration", 110u);
+                fade.SetUInt("hold_time", 0u);
+                fade.SetUInt("flags", 0x0001u | 0x0010u);
+                fade.SetUInt("color", packedTeal);
+            }
+            fade.Send(player);
+        }
+        catch { }
+    }
+
     private void RestorePlayerSwimGravity(CCSPlayerController player)
     {
         if (!swimStates.TryGetValue(player.Slot, out PlayerSwimState? st)) return;
+        if (st.EyesSubmerged)
+        {
+            st.EyesSubmerged = false;
+            SendUnderwaterOverlay(player, submerged: false);
+        }
         if (st.GravityOverridden)
         {
             st.GravityOverridden = false;
@@ -323,6 +362,12 @@ public sealed partial class ItemSpawner
             st.CurrentSurfaceZ = surfaceZ;
 
             float depth = surfaceZ - pos.Z;
+            bool eyesNowSubmerged = (pos.Z + PlayerEyeOffsetZ) < surfaceZ;
+            if (eyesNowSubmerged != st.EyesSubmerged)
+            {
+                st.EyesSubmerged = eyesNowSubmerged;
+                SendUnderwaterOverlay(player, eyesNowSubmerged);
+            }
             Vector curVel = pawn.AbsVelocity ?? new Vector(0f, 0f, 0f);
 
             // Splashdown cushioning: entering water from a high jump/bridge smoothly absorbs fall speed!
@@ -395,18 +440,20 @@ public sealed partial class ItemSpawner
                 targetVz = MathF.Min(targetVz, -SwimDiveSpeed);
 
             // Natural surface buoyancy & ledge-vault hop when near water surface!
-            bool atSurface = depth <= FloatEyeClearance + 8f;
+            bool atSurface = depth <= FloatEyeClearance + 18f;
             if (atSurface)
             {
-                if (wantUp && (now - st.LastSurfaceVaultAt) >= 0.45f)
+                if (wantUp && (now - st.LastSurfaceVaultAt) >= 0.40f)
                 {
-                    // Clean Space-bar hop out of the water onto docks, piers, rocks, or seawalls!
+                    // Strong Space-bar vault out of the water onto floating docks, piers, rocks, or seawalls!
                     st.LastSurfaceVaultAt = now;
+                    float horizFwdX = cy * MathF.Max(0f, inFwd) * 195f;
+                    float horizFwdY = sy * MathF.Max(0f, inFwd) * 195f;
                     Vector vaultVel = new(
-                        MathF.Abs(targetVx) > 20f ? targetVx * 1.12f : curVel.X,
-                        MathF.Abs(targetVy) > 20f ? targetVy * 1.12f : curVel.Y,
+                        MathF.Abs(targetVx) > 20f ? targetVx * 1.15f + horizFwdX * 0.35f : (curVel.X + horizFwdX),
+                        MathF.Abs(targetVy) > 20f ? targetVy * 1.15f + horizFwdY * 0.35f : (curVel.Y + horizFwdY),
                         SurfaceVaultZ);
-                    pawn.Teleport(new Vector(pos.X, pos.Y, pos.Z + 3f), null, vaultVel);
+                    pawn.Teleport(new Vector(pos.X, pos.Y, pos.Z + 6f), null, vaultVel);
                     continue;
                 }
                 else if (!wantDown && targetVz >= -25f)
