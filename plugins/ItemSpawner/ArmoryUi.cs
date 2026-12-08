@@ -1052,18 +1052,23 @@ public sealed partial class ItemSpawner
         int wCost = cart.WeaponCost();
         int sCost = cart.SupplyCost();
         int tot = wCost + sCost;
+        int shortfall = Math.Max(0, tot - bal);
+        bool overBudget = shortfall > 0;
         int rem = Math.Max(0, bal - tot);
 
         SetText("shop_bal", bal.ToString("N0"));
         SetText("shop_cart", tot.ToString("N0"));
-        SetText("shop_rem", rem.ToString("N0"));
+        SetText("shop_rem_lbl", overBudget ? "SHORTFALL" : "REMAINING");
+        SetText("shop_rem", overBudget ? $"-${shortfall:N0}" : $"${rem:N0}");
+        SetText("shop_shortfall", shortfall.ToString("N0"));
         SetText("shop_w_cost", wCost.ToString("N0"));
         SetText("shop_s_cost", sCost.ToString("N0"));
         int lineCount = cart.CartLineCount();
         SetText("shop_slots", $"{lineCount} ITEM{(lineCount == 1 ? "" : "S")} IN CART");
 
-        // Active Tab & Pre-Game lock state
+        // Active Tab, Budget & Pre-Game lock state
         bool preGameLocked = IsArmoryPreGameLocked();
+        SetCls(ShopRootId, "OverBudget", overBudget);
         SetCls(ShopRootId, "PreGame", preGameLocked);
         SetCls(ShopRootId, "LockedIn", preGameLocked && IsPlayerPrepConfirmed(player.SteamID));
         SetCls(ShopRootId, "TabRif", cart.ActiveTab == "TabRif");
