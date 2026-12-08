@@ -408,8 +408,17 @@ public sealed class ItemCatalog
             if (meta.WeightKg > 0f) kg = meta.WeightKg;
             iconClass = meta.IconClass;
         }
-        // Official Delta Force Tekniq Alloy -> SSG conversion: 100 DF = 1 SSG
-        int ssgVal = Math.Max(1, (int)Math.Round(val / 100.0));
+        // Keep medical items at 1/100 (matching Armory meds); scale all other loot items to 1/200 (200 DF = 1 SSG)
+        bool isMed = PlayerBlockInventory.IsMediShotId(entry.Id) ||
+                     entry.Section.Equals("meds", StringComparison.OrdinalIgnoreCase) ||
+                     entry.Id.StartsWith("1402", StringComparison.Ordinal) ||
+                     entry.Id.StartsWith("1403", StringComparison.Ordinal) ||
+                     entry.Id.StartsWith("1404", StringComparison.Ordinal) ||
+                     entry.Id.StartsWith("1405", StringComparison.Ordinal) ||
+                     entry.Id.StartsWith("1407", StringComparison.Ordinal) ||
+                     string.Equals(tag, "MED", StringComparison.OrdinalIgnoreCase);
+        double divisor = isMed ? 100.0 : 200.0;
+        int ssgVal = Math.Max(1, (int)Math.Round(val / divisor));
         return new ItemSelection(entry.Id, entry.Name, displayName, asset.Model!, entry.Quality, entry.Section, w, h, ssgVal, kg, tag, iconClass);
     }
 
