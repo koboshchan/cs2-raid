@@ -32,15 +32,25 @@ public sealed partial class ItemSpawner
     }
 
     private BridgeStatesPayload? bridgeData;
+    private BridgeStatesPayload? damEventData;
     private bool bridgeIsBroken;
     private bool bridgeStateInitialized;
     private int bridgeSpawnGeneration;
     private readonly List<(CDynamicProp Prop, uint Raw)> activeBridgeProps = new();
 
+    private static bool IsZeroDamMap()
+    {
+        string map = Server.MapName ?? "";
+        return map.StartsWith("kobosh_dfcs_zerodam", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private BridgeStatesPayload? ActiveDynamicEventData() => IsZeroDamMap() ? damEventData : bridgeData;
+
     private static bool IsDynamicBridgeMap()
     {
         string map = Server.MapName ?? "";
-        if (map.StartsWith("kobosh_dfcs_spaceport", StringComparison.OrdinalIgnoreCase))
+        if (map.StartsWith("kobosh_dfcs_spaceport", StringComparison.OrdinalIgnoreCase) ||
+            map.StartsWith("kobosh_dfcs_zerodam", StringComparison.OrdinalIgnoreCase))
             return true;
         if (!map.StartsWith("df_spaceport_release", StringComparison.OrdinalIgnoreCase))
             return false;
@@ -76,20 +86,36 @@ public sealed partial class ItemSpawner
             Log("BRIDGE_DATA ERR " + ex.Message);
         }
 
+        try
+        {
+            string damPath = Path.Combine(CatalogDirectory, "dam_event_states.json");
+            if (File.Exists(damPath))
+            {
+                damEventData = JsonSerializer.Deserialize<BridgeStatesPayload>(File.ReadAllText(damPath));
+                Log($"DAM_EVENT_DATA loaded models={damEventData?.Models.Count ?? 0} intact={damEventData?.Intact.Count ?? 0} breached={damEventData?.Broken.Count ?? 0}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("DAM_EVENT_DATA ERR " + ex.Message);
+        }
+
         Capabilities.RegisterPluginCapability(CapBridgeBroken, () => () => bridgeIsBroken);
 
-        AddCommand("css_bridge", "Inspect or toggle Spaceport South Bridge state (status|broken|intact|random)", CmdBridgeState);
+        AddCommand("css_bridge", "Inspect or toggle Spaceport Bridge / Zero Dam Event state (status|broken|intact|random)", CmdBridgeState);
+        AddCommand("css_dam_event", "Inspect or toggle Zero Dam intact/breached event state (status|breached|intact|random)", CmdBridgeState);
     }
 
     private void PrecacheBridgeModels(ResourceManifest manifest)
     {
-        if (bridgeData == null || bridgeData.Models.Count == 0)
+        var data = ActiveDynamicEventData();
+        if (data == null || data.Models.Count == 0)
             return;
         if (!IsDynamicBridgeMap())
             return;
 
         int count = 0;
-        foreach (string model in bridgeData.Models)
+        foreach (string model in data.Models)
         {
             if (string.IsNullOrWhiteSpace(model)) continue;
             try
@@ -122,7 +148,7 @@ public sealed partial class ItemSpawner
 
     private void RollAndSpawnBridgeState(string reason)
     {
-        if (!IsDynamicBridgeMap() || bridgeData == null)
+        if (!IsDynamicBridgeMap() || ActiveDynamicEventData() == null)
             return;
 
         bool broken = Random.Shared.Next(2) == 0;
@@ -131,7 +157,8 @@ public sealed partial class ItemSpawner
 
     private void EnsureBridgeSpawned(string reason)
     {
-        if (!IsDynamicBridgeMap() || bridgeData == null)
+        var data = ActiveDynamicEventData();
+        if (!IsDynamicBridgeMap() || data == null)
             return;
 
         if (!bridgeStateInitialized)
@@ -147,7 +174,7 @@ public sealed partial class ItemSpawner
             if (prop != null && prop.IsValid && prop.EntityHandle.Raw == raw)
                 alive++;
         }
-        List<BridgePropSpec> expected = bridgeIsBroken ? bridgeData.Broken : bridgeData.Intact;
+        List<BridgePropSpec> expected = bridgeIsBroken ? data.Broken : data.Intact;
         if (alive < expected.Count / 2)
         {
             ApplyBridgeState(bridgeIsBroken, reason, announce: false);
@@ -156,14 +183,15 @@ public sealed partial class ItemSpawner
 
     private void ApplyBridgeState(bool broken, string reason, bool announce)
     {
-        if (!IsDynamicBridgeMap() || bridgeData == null)
+        var data = ActiveDynamicEventData();
+        if (!IsDynamicBridgeMap() || data == null)
             return;
 
         DestroyBridgeEntities();
         bridgeIsBroken = broken;
         bridgeStateInitialized = true;
 
-        List<BridgePropSpec> specs = broken ? bridgeData.Broken : bridgeData.Intact;
+        List<BridgePropSpec> specs = broken ? data.Broken : data.Intact;
         int gen = ++bridgeSpawnGeneration;
         int idx = 0;
         int spawnedSolid = 0;
@@ -174,9 +202,18 @@ public sealed partial class ItemSpawner
 
         if (announce)
         {
-            Server.PrintToChatAll(broken
-                ? "\u0002[BRIDGE EVENT]\u0001 South Bridge switched to \u0010COLLAPSED (Broken)\u0001 — broken bridge rubble & west zipline active!"
-                : "\u0004[BRIDGE EVENT]\u0001 South Bridge switched to \u0010INTACT\u0001 — road crossing & bridge zipline active!");
+            if (IsZeroDamMap())
+            {
+                Server.PrintToChatAll(broken
+                    ? "\u0002[DAM EVENT]\u0001 Zero Dam switched to \u0010BREACHED (WithEvent)\u0001!"
+                    : "\u0004[DAM EVENT]\u0001 Zero Dam switched to \u0010INTACT (WithoutEvent)\u0001!");
+            }
+            else
+            {
+                Server.PrintToChatAll(broken
+                    ? "\u0002[BRIDGE EVENT]\u0001 South Bridge switched to \u0010COLLAPSED (Broken)\u0001 — broken bridge rubble & west zipline active!"
+                    : "\u0004[BRIDGE EVENT]\u0001 South Bridge switched to \u0010INTACT\u0001 — road crossing & bridge zipline active!");
+            }
         }
 
         void SpawnWave()
@@ -276,13 +313,19 @@ public sealed partial class ItemSpawner
 
     private bool IsPointInsideBrokenBridgeGap(float x, float y, float z)
     {
-        if (!bridgeIsBroken) return false;
+        if (!bridgeIsBroken || IsZeroDamMap()) return false;
         // Collapsed road deck gap over the south water channel
         return x >= -1150f && x <= 250f && y >= -9750f && y <= -8150f && z >= 150f;
     }
 
     private string GetBridgeStatusChatLine()
     {
+        if (IsZeroDamMap())
+        {
+            return bridgeIsBroken
+                ? "\u0010• Zero Dam Event:\u0001 \u0002BREACHED (WithEvent)\u0001 — Dam wall breach active!"
+                : "\u0010• Zero Dam Event:\u0001 \u0004INTACT (WithoutEvent)\u0001 — Standard Dam intact!";
+        }
         return bridgeIsBroken
             ? "\u0010• South Bridge:\u0001 \u0002COLLAPSED (Broken)\u0001 — Rocket ruins & west zipline active!"
             : "\u0010• South Bridge:\u0001 \u0004INTACT\u0001 — Full road crossing & bridge zipline active!";
@@ -293,10 +336,10 @@ public sealed partial class ItemSpawner
         string arg = cmd.ArgCount >= 2 ? cmd.GetArg(1).Trim().ToLowerInvariant() : "status";
         if (!IsDynamicBridgeMap())
         {
-            cmd.ReplyToCommand($"[Bridge] Dynamic bridge requires df_spaceport_release30_0+ (current map: {Server.MapName}).");
+            cmd.ReplyToCommand($"[Bridge] Dynamic map event requires Spaceport r30+ or Zero Dam (current map: {Server.MapName}).");
             return;
         }
-        if (arg == "broken" || arg == "ruin" || arg == "event")
+        if (arg == "broken" || arg == "ruin" || arg == "event" || arg == "breached")
         {
             ApplyBridgeState(true, $"cmd:{player?.PlayerName ?? "console"}", announce: true);
             cmd.ReplyToCommand("[Bridge] Switched South Bridge to BROKEN (collapsed + west zipline).");

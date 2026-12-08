@@ -90,6 +90,7 @@ public sealed partial class ItemSpawner
 
     private readonly Dictionary<string, ContainerTypeDef> containerDefs = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<SpaceportContainerSpawnDef> spaceportContainerSpawns = new();
+    private readonly List<SpaceportContainerSpawnDef> zeroDamContainerSpawns = new();
     private readonly List<WorldContainerInstance> worldContainers = new();
     private readonly Dictionary<int, ContainerSearchSession> containerSessions = new(); // playerSlot -> session
     private readonly Dictionary<int, HudDiffCache> containerHudCaches = new();
@@ -168,6 +169,15 @@ public sealed partial class ItemSpawner
                 var spList = JsonSerializer.Deserialize<List<SpaceportContainerSpawnDef>>(File.ReadAllText(spPath));
                 if (spList != null) spaceportContainerSpawns.AddRange(spList);
                 Log($"SPACEPORT_CONTAINER_SPAWNS loaded count={spaceportContainerSpawns.Count}");
+            }
+
+            zeroDamContainerSpawns.Clear();
+            string zdPath = Path.Combine(CatalogDirectory, "zerodam_containers.json");
+            if (File.Exists(zdPath))
+            {
+                var zdList = JsonSerializer.Deserialize<List<SpaceportContainerSpawnDef>>(File.ReadAllText(zdPath));
+                if (zdList != null) zeroDamContainerSpawns.AddRange(zdList);
+                Log($"ZERODAM_CONTAINER_SPAWNS loaded count={zeroDamContainerSpawns.Count}");
             }
         }
         catch (Exception ex)
@@ -298,12 +308,15 @@ public sealed partial class ItemSpawner
         ClearWorldContainers();
         Queue<(ContainerTypeDef Def, float X, float Y, float Z, float Pitch, float Yaw, float Roll)> queue = new();
 
-        if (spaceportContainerSpawns.Count > 0)
+        var activeSpawns = IsZeroDamMap() ? zeroDamContainerSpawns : spaceportContainerSpawns;
+        float minZ = IsZeroDamMap() ? -2500f : -400f;
+        float maxZ = IsZeroDamMap() ? 3500f : 2000f;
+        if (activeSpawns.Count > 0)
         {
-            // Spawn ALL exact Spaceport container positions & rotations (static baked props were stripped from the VMAP!)
-            foreach (var sp in spaceportContainerSpawns)
+            // Spawn ALL exact map container positions & rotations
+            foreach (var sp in activeSpawns)
             {
-                if (sp.Z < -400f || sp.Z > 2000f) continue;
+                if (sp.Z < minZ || sp.Z > maxZ) continue;
                 if (IsPointInsideBrokenBridgeGap(sp.X, sp.Y, sp.Z)) continue;
                 if (!containerDefs.TryGetValue(sp.Id, out var def))
                     def = containerDefs.Values.First();

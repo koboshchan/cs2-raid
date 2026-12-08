@@ -520,7 +520,7 @@ public sealed class ItemPackingProof
     }
 
     public bool Covers(string map, string model) =>
-        (map == Map || map.StartsWith("df_spaceport_", StringComparison.OrdinalIgnoreCase) || map.StartsWith("kobosh_dfcs_spaceport", StringComparison.OrdinalIgnoreCase) || map.StartsWith("df_container_test", StringComparison.OrdinalIgnoreCase)) && models.Contains(model);
+        (map == Map || map.StartsWith("df_spaceport_", StringComparison.OrdinalIgnoreCase) || map.StartsWith("kobosh_dfcs_spaceport", StringComparison.OrdinalIgnoreCase) || map.StartsWith("kobosh_dfcs_zerodam", StringComparison.OrdinalIgnoreCase) || map.StartsWith("df_container_test", StringComparison.OrdinalIgnoreCase)) && models.Contains(model);
 
     public IReadOnlyCollection<string> Models => models;
 
