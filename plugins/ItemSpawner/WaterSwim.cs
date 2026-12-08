@@ -1,0 +1,457 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using CounterStrikeSharp.API;
+using CounterStrikeSharp.API.Core;
+using CounterStrikeSharp.API.Modules.Commands;
+using CounterStrikeSharp.API.Modules.Entities.Constants;
+using CounterStrikeSharp.API.Modules.Utils;
+
+public sealed partial class ItemSpawner
+{
+    private readonly record struct WaterZoneAabb(
+        float MinX, float MinY, float MinZ,
+        float MaxX, float MaxY, float MaxZ,
+        float SurfaceZ);
+
+    private sealed class PlayerSwimState
+    {
+        public bool Swimming;
+        public bool InWater;
+        public float LastInWaterAt;
+        public float LastSurfaceVaultAt;
+        public float CurrentSurfaceZ;
+        public float SavedGravity = 1.0f;
+        public bool GravityOverridden;
+    }
+
+    private const float WaterGridCellSize = 512f;
+    private const float SwimMaxSpeed = 195f;
+    private const float SwimAccel = 14.0f;
+    private const float SwimDrag = 6.0f;
+    private const float SwimUpSpeed = 175f;
+    private const float SwimDiveSpeed = 165f;
+    private const float SurfaceVaultZ = 315f;
+    private const float SwimDepthThreshold = 30f; // feet depth below surface to transition from wading to swimming
+    private const float FloatEyeClearance = 46f;  // chest/neck depth while treading water at surface
+
+    private readonly List<WaterZoneAabb> waterZones = new();
+    private readonly Dictionary<(int gx, int gy), List<int>> waterSpatialGrid = new();
+    private readonly Dictionary<int, PlayerSwimState> swimStates = new();
+    private float? globalWaterPlaneZ; // Optional map-wide sea plane (e.g., Tide Prison ocean via df_water_plane)
+
+    private void InitializeWaterSwim()
+    {
+        AddCommand("css_waterinfo", "Inspect swimmable water zones and current player water state", CmdWaterInfo);
+    }
+
+    private void ClearWaterSwimState()
+    {
+        foreach (CCSPlayerController p in GetHumanPlayers())
+        {
+            RestorePlayerSwimGravity(p);
+        }
+        swimStates.Clear();
+        waterZones.Clear();
+        waterSpatialGrid.Clear();
+        globalWaterPlaneZ = null;
+    }
+
+    private void OnWaterSwimPlayerDisconnect(int slot)
+    {
+        swimStates.Remove(slot);
+    }
+
+    private void OnWaterSwimPlayerDeath(CCSPlayerController? player)
+    {
+        if (player != null && player.IsValid)
+        {
+            RestorePlayerSwimGravity(player);
+            swimStates.Remove(player.Slot);
+        }
+    }
+
+    private void RestorePlayerSwimGravity(CCSPlayerController player)
+    {
+        if (!swimStates.TryGetValue(player.Slot, out PlayerSwimState? st)) return;
+        if (st.GravityOverridden)
+        {
+            st.GravityOverridden = false;
+            st.Swimming = false;
+            st.InWater = false;
+            try
+            {
+                CCSPlayerPawn? pawn = player.PlayerPawn.Value;
+                if (pawn != null && pawn.IsValid)
+                {
+                    pawn.GravityScale = st.SavedGravity > 0.05f ? st.SavedGravity : 1.0f;
+                    Utilities.SetStateChanged(pawn, "CBaseEntity", "m_flGravityScale");
+                }
+            }
+            catch { }
+        }
+    }
+
+    private void AddWaterZone(float minX, float minY, float minZ, float maxX, float maxY, float maxZ, float surfaceZ)
+    {
+        if (maxX <= minX + 1f || maxY <= minY + 1f) return;
+        int idx = waterZones.Count;
+        waterZones.Add(new WaterZoneAabb(minX, minY, minZ, maxX, maxY, maxZ, surfaceZ));
+        int gx0 = (int)MathF.Floor(minX / WaterGridCellSize);
+        int gx1 = (int)MathF.Floor(maxX / WaterGridCellSize);
+        int gy0 = (int)MathF.Floor(minY / WaterGridCellSize);
+        int gy1 = (int)MathF.Floor(maxY / WaterGridCellSize);
+        // Clamp gigantic boxes so grid stays lean
+        if ((gx1 - gx0 + 1L) * (gy1 - gy0 + 1L) > 4096)
+        {
+            globalWaterPlaneZ = globalWaterPlaneZ.HasValue ? MathF.Max(globalWaterPlaneZ.Value, surfaceZ) : surfaceZ;
+            return;
+        }
+        for (int gx = gx0; gx <= gx1; gx++)
+        {
+            for (int gy = gy0; gy <= gy1; gy++)
+            {
+                (int, int) key = (gx, gy);
+                if (!waterSpatialGrid.TryGetValue(key, out List<int>? list))
+                {
+                    list = new List<int>();
+                    waterSpatialGrid[key] = list;
+                }
+                list.Add(idx);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Converts all Spaceport lethal water trigger_hurt volumes into non-lethal swimmable water zones
+    /// (while keeping indoor false-positive v26_water_restored_181 disabled and excluded),
+    /// and also indexes any func_water / df_water_* volumes for Zero Dam & Tide Prison!
+    /// </summary>
+    private void RefreshSwimmableWaterZones()
+    {
+        waterZones.Clear();
+        waterSpatialGrid.Clear();
+        globalWaterPlaneZ = null;
+
+        int hurtDisabled = 0;
+        int hurtConverted = 0;
+        int nativeWaterCount = 0;
+        int markerWaterCount = 0;
+
+        try
+        {
+            // 1. Convert water trigger_hurt brushes (Spaceport ocean/canals) -> non-lethal swimmable water!
+            foreach (CBaseEntity ent in Utilities.FindAllEntitiesByDesignerName<CBaseEntity>("trigger_hurt"))
+            {
+                if (!ent.IsValid) continue;
+                string name = ent.Entity?.Name ?? "";
+                bool isBrokenIndoor = name.EndsWith("v26_water_restored_181", StringComparison.OrdinalIgnoreCase);
+
+                // Always disable trigger_hurt so Spaceport water NEVER kills players
+                try { ent.AcceptInput("Disable"); } catch { }
+                hurtDisabled++;
+
+                if (isBrokenIndoor) continue;
+
+                // Only convert actual water triggers (or deep outdoor ocean triggers at Z <= -150 on Spaceport)
+                Vector? origin = ent.AbsOrigin;
+                CCollisionProperty? col = ent.Collision;
+                if (origin == null || col == null) continue;
+                float minX = origin.X + col.Mins.X;
+                float minY = origin.Y + col.Mins.Y;
+                float minZ = origin.Z + col.Mins.Z;
+                float maxX = origin.X + col.Maxs.X;
+                float maxY = origin.Y + col.Maxs.Y;
+                float maxZ = origin.Z + col.Maxs.Z;
+
+                bool looksLikeWater = name.Contains("water", StringComparison.OrdinalIgnoreCase) || maxZ <= -120f;
+                if (!looksLikeWater) continue;
+
+                // Extend depth generously downward so deep plunges stay inside the swimmable volume
+                AddWaterZone(minX, minY, MathF.Min(minZ, maxZ - 600f), maxX, maxY, maxZ + 8f, maxZ);
+                hurtConverted++;
+            }
+
+            // 2. Also index any native CS2 func_water / trigger_water volumes (fixes CS2 bottom-stuck bug!)
+            foreach (string cls in new[] { "func_water", "trigger_water" })
+            {
+                foreach (CBaseEntity ent in Utilities.FindAllEntitiesByDesignerName<CBaseEntity>(cls))
+                {
+                    if (!ent.IsValid) continue;
+                    Vector? origin = ent.AbsOrigin;
+                    CCollisionProperty? col = ent.Collision;
+                    if (origin == null || col == null) continue;
+                    float minX = origin.X + col.Mins.X;
+                    float minY = origin.Y + col.Mins.Y;
+                    float minZ = origin.Z + col.Mins.Z;
+                    float maxX = origin.X + col.Maxs.X;
+                    float maxY = origin.Y + col.Maxs.Y;
+                    float maxZ = origin.Z + col.Maxs.Z;
+                    AddWaterZone(minX, minY, minZ - 64f, maxX, maxY, maxZ + 8f, maxZ);
+                    nativeWaterCount++;
+                }
+            }
+
+            // 3. Also support embedded VMAP info_target water plane marker: df_water_plane (Z = sea level!)
+            foreach (CBaseEntity ent in Utilities.FindAllEntitiesByDesignerName<CBaseEntity>("info_target"))
+            {
+                if (!ent.IsValid) continue;
+                string name = ent.Entity?.Name ?? "";
+                if (string.Equals(name, "df_water_plane", StringComparison.OrdinalIgnoreCase) && ent.AbsOrigin != null)
+                {
+                    globalWaterPlaneZ = ent.AbsOrigin.Z;
+                    markerWaterCount++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"WATER_SWIM_INIT_ERR {ex.Message}");
+        }
+
+        Log($"WATER_SWIM_READY map={Server.MapName} hurtDisabled={hurtDisabled} swimmableZones={hurtConverted} nativeWater={nativeWaterCount} planeMarkers={markerWaterCount} globalPlaneZ={(globalWaterPlaneZ.HasValue ? globalWaterPlaneZ.Value.ToString("0.0") : "none")}");
+    }
+
+    private bool TrySampleWaterSurface(Vector feetPos, CCSPlayerPawn pawn, out float surfaceZ)
+    {
+        surfaceZ = float.NegativeInfinity;
+        bool found = false;
+
+        // 1. Check indexed swimmable water AABB spatial grid
+        int gx = (int)MathF.Floor(feetPos.X / WaterGridCellSize);
+        int gy = (int)MathF.Floor(feetPos.Y / WaterGridCellSize);
+        if (waterSpatialGrid.TryGetValue((gx, gy), out List<int>? bucket))
+        {
+            for (int i = 0; i < bucket.Count; i++)
+            {
+                WaterZoneAabb z = waterZones[bucket[i]];
+                if (feetPos.X >= z.MinX && feetPos.X <= z.MaxX &&
+                    feetPos.Y >= z.MinY && feetPos.Y <= z.MaxY &&
+                    feetPos.Z >= z.MinZ && feetPos.Z <= z.MaxZ)
+                {
+                    if (!found || z.SurfaceZ > surfaceZ)
+                    {
+                        surfaceZ = z.SurfaceZ;
+                        found = true;
+                    }
+                }
+            }
+        }
+
+        // 2. Check map-wide ocean plane if defined (e.g. Tide Prison)
+        if (globalWaterPlaneZ.HasValue && feetPos.Z <= globalWaterPlaneZ.Value + 8f)
+        {
+            if (!found || globalWaterPlaneZ.Value > surfaceZ)
+            {
+                surfaceZ = globalWaterPlaneZ.Value;
+                found = true;
+            }
+        }
+
+        // 3. Native CS2 WaterLevel fallback (fixes CS2 stuck-on-bottom bug in ANY func_water!)
+        float wl = pawn.WaterLevel;
+        if (!found && wl >= 0.25f)
+        {
+            // Estimate surface Z from player height (~72u) and WaterLevel fraction (0..1 or 0..3)
+            float estDepth = wl <= 1.05f ? wl * 72f : MathF.Min(72f, wl * 24f);
+            surfaceZ = feetPos.Z + MathF.Max(34f, estDepth);
+            found = true;
+        }
+
+        return found;
+    }
+
+    private bool IsPlayerProtectedFromWaterFallDamage(CCSPlayerController player)
+    {
+        if (!swimStates.TryGetValue(player.Slot, out PlayerSwimState? st)) return false;
+        return st.InWater || (Server.CurrentTime - st.LastInWaterAt) <= 0.75f;
+    }
+
+    /// <summary>
+    /// 64 Hz custom 3D swimming physics: eliminates CS2's stuck-on-seabed water bug,
+    /// allows full 3D swim (WASD + look pitch + Space up + Ctrl dive), surface treading,
+    /// and clean Space-bar ledge vaulting out of the water!
+    /// </summary>
+    private void TickWaterSwim(float now)
+    {
+        if (waterZones.Count == 0 && !globalWaterPlaneZ.HasValue)
+        {
+            // Still check native WaterLevel on players only when needed; fast path if no human alive
+        }
+
+        const float dt = 1f / 64f;
+        foreach (CCSPlayerController player in GetHumanPlayers())
+        {
+            if (!player.PawnIsAlive)
+            {
+                if (swimStates.ContainsKey(player.Slot))
+                    RestorePlayerSwimGravity(player);
+                continue;
+            }
+
+            CCSPlayerPawn? pawn = player.PlayerPawn.Value;
+            if (pawn == null || !pawn.IsValid || pawn.AbsOrigin == null) continue;
+
+            // Skip players riding a zipline / noclip / ladder
+            if (pawn.MoveType == MoveType_t.MOVETYPE_NOCLIP || pawn.MoveType == MoveType_t.MOVETYPE_LADDER)
+            {
+                if (swimStates.ContainsKey(player.Slot))
+                    RestorePlayerSwimGravity(player);
+                continue;
+            }
+
+            Vector pos = pawn.AbsOrigin;
+            if (!TrySampleWaterSurface(pos, pawn, out float surfaceZ))
+            {
+                if (swimStates.TryGetValue(player.Slot, out PlayerSwimState? oldSt) && (oldSt.Swimming || oldSt.GravityOverridden || oldSt.InWater))
+                {
+                    RestorePlayerSwimGravity(player);
+                    oldSt.InWater = false;
+                }
+                continue;
+            }
+
+            if (!swimStates.TryGetValue(player.Slot, out PlayerSwimState? st))
+            {
+                st = new PlayerSwimState();
+                swimStates[player.Slot] = st;
+            }
+
+            bool wasInWater = st.InWater;
+            st.InWater = true;
+            st.LastInWaterAt = now;
+            st.CurrentSurfaceZ = surfaceZ;
+
+            float depth = surfaceZ - pos.Z;
+            Vector curVel = pawn.AbsVelocity ?? new Vector(0f, 0f, 0f);
+
+            // Splashdown cushioning: entering water from a high jump/bridge smoothly absorbs fall speed!
+            if (!wasInWater && curVel.Z < -260f)
+            {
+                curVel = new Vector(curVel.X * 0.7f, curVel.Y * 0.7f, curVel.Z * 0.30f);
+                pawn.Teleport(null, null, curVel);
+            }
+
+            bool shouldSwim = depth >= SwimDepthThreshold || pawn.WaterLevel >= 0.45f;
+            if (!shouldSwim)
+            {
+                // Shallow wading (<30u deep): restore normal walking gravity
+                if (st.GravityOverridden)
+                    RestorePlayerSwimGravity(player);
+                st.Swimming = false;
+                continue;
+            }
+
+            // Active 3D Swimming!
+            if (!st.GravityOverridden)
+            {
+                st.SavedGravity = pawn.GravityScale > 0.05f ? pawn.GravityScale : 1.0f;
+                pawn.GravityScale = 0.0f;
+                Utilities.SetStateChanged(pawn, "CBaseEntity", "m_flGravityScale");
+                st.GravityOverridden = true;
+            }
+            st.Swimming = true;
+
+            PlayerButtons btns = player.Buttons;
+            QAngle eye = pawn.EyeAngles;
+            float pitchRad = eye.X * MathF.PI / 180f;
+            float yawRad = eye.Y * MathF.PI / 180f;
+
+            float cp = MathF.Cos(pitchRad);
+            float sp = MathF.Sin(pitchRad);
+            float cy = MathF.Cos(yawRad);
+            float sy = MathF.Sin(yawRad);
+
+            // 3D look forward vector (Source pitch +down, -up) and horizontal right vector
+            float fwdX = cp * cy;
+            float fwdY = cp * sy;
+            float fwdZ = -sp;
+            float rightX = sy;
+            float rightY = -cy;
+
+            float inFwd = ((btns & PlayerButtons.Forward) != 0 ? 1f : 0f) - ((btns & PlayerButtons.Back) != 0 ? 1f : 0f);
+            float inRight = ((btns & PlayerButtons.Moveright) != 0 ? 1f : 0f) - ((btns & PlayerButtons.Moveleft) != 0 ? 1f : 0f);
+            bool wantUp = (btns & PlayerButtons.Jump) != 0;
+            bool wantDown = (btns & PlayerButtons.Duck) != 0;
+
+            float wishX = fwdX * inFwd + rightX * inRight;
+            float wishY = fwdY * inFwd + rightY * inRight;
+            float wishZ = fwdZ * inFwd;
+
+            float wishHorizLen = MathF.Sqrt(wishX * wishX + wishY * wishY);
+            if (wishHorizLen > 1f)
+            {
+                wishX /= wishHorizLen;
+                wishY /= wishHorizLen;
+            }
+
+            float targetVx = wishX * SwimMaxSpeed;
+            float targetVy = wishY * SwimMaxSpeed;
+            float targetVz = wishZ * SwimMaxSpeed;
+
+            if (wantUp)
+                targetVz = MathF.Max(targetVz, SwimUpSpeed);
+            else if (wantDown)
+                targetVz = MathF.Min(targetVz, -SwimDiveSpeed);
+
+            // Natural surface buoyancy & ledge-vault hop when near water surface!
+            bool atSurface = depth <= FloatEyeClearance + 8f;
+            if (atSurface)
+            {
+                if (wantUp && (now - st.LastSurfaceVaultAt) >= 0.45f)
+                {
+                    // Clean Space-bar hop out of the water onto docks, piers, rocks, or seawalls!
+                    st.LastSurfaceVaultAt = now;
+                    Vector vaultVel = new(
+                        MathF.Abs(targetVx) > 20f ? targetVx * 1.12f : curVel.X,
+                        MathF.Abs(targetVy) > 20f ? targetVy * 1.12f : curVel.Y,
+                        SurfaceVaultZ);
+                    pawn.Teleport(new Vector(pos.X, pos.Y, pos.Z + 3f), null, vaultVel);
+                    continue;
+                }
+                else if (!wantDown && targetVz >= -25f)
+                {
+                    // Gently hold player floating at comfortable chest/neck level on the surface (never flying into air!)
+                    float surfaceErr = (surfaceZ - FloatEyeClearance) - pos.Z;
+                    targetVz = Math.Clamp(surfaceErr * 4.5f, -60f, 95f);
+                }
+            }
+
+            // Smooth acceleration toward target swim velocity, or water drag when coasting
+            bool hasInput = inFwd != 0f || inRight != 0f || wantUp || wantDown;
+            float blend = Math.Clamp((hasInput ? SwimAccel : SwimDrag) * dt, 0.05f, 0.45f);
+            float nvx = curVel.X + (targetVx - curVel.X) * blend;
+            float nvy = curVel.Y + (targetVy - curVel.Y) * blend;
+            float nvz = curVel.Z + (targetVz - curVel.Z) * Math.Clamp(SwimAccel * dt, 0.08f, 0.45f);
+
+            // Prevent flying above surface unless jumping
+            if (depth <= FloatEyeClearance - 4f && nvz > 0f && !wantUp)
+                nvz = 0f;
+
+            // CRITICAL FIX for CS2's stuck-on-seabed bug:
+            // When player wants to swim up while touching the underwater floor (FL_ONGROUND),
+            // nudge Z + 2.5u so CS2 clears ground-glue and lets them swim smoothly back to the surface!
+            bool onGround = ((uint)pawn.Flags & 1u) != 0; // FL_ONGROUND == 1
+            if (onGround && (wantUp || nvz > 18f))
+            {
+                pawn.Teleport(new Vector(pos.X, pos.Y, pos.Z + 2.5f), null, new Vector(nvx, nvy, MathF.Max(nvz, 110f)));
+            }
+            else
+            {
+                pawn.Teleport(null, null, new Vector(nvx, nvy, nvz));
+            }
+        }
+    }
+
+    private void CmdWaterInfo(CCSPlayerController? player, CommandInfo command)
+    {
+        string pInfo = "none";
+        if (player != null && player.IsValid && player.PlayerPawn.Value?.AbsOrigin is { } pos)
+        {
+            bool inW = TrySampleWaterSurface(pos, player.PlayerPawn.Value, out float sz);
+            swimStates.TryGetValue(player.Slot, out PlayerSwimState? st);
+            pInfo = $"pos=({pos.X:0.#},{pos.Y:0.#},{pos.Z:0.#}) inWater={inW} surfaceZ={(inW ? sz.ToString("0.#") : "n/a")} swimming={st?.Swimming ?? false} grav={player.PlayerPawn.Value.GravityScale:0.##} wl={player.PlayerPawn.Value.WaterLevel:0.##}";
+        }
+        command.ReplyToCommand($"[WaterSwim] zones={waterZones.Count} gridCells={waterSpatialGrid.Count} globalPlaneZ={(globalWaterPlaneZ.HasValue ? globalWaterPlaneZ.Value.ToString("0.#") : "none")} | {pInfo}");
+    }
+}

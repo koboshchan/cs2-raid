@@ -200,6 +200,7 @@ public sealed partial class ItemSpawner
         });
         InitializeBridgeState();
         InitializeMapVote();
+        InitializeWaterSwim();
 
         RegisterListener<Listeners.OnEntityTakeDamagePre>(OnRaidTakeDamagePre);
         Log("RAID_FF_HOOK Listeners.OnEntityTakeDamagePre registered cleanly (Duo friendly fire blocked)");
@@ -233,6 +234,7 @@ public sealed partial class ItemSpawner
 
     private void ShutdownRaidLoop()
     {
+        ClearWaterSwimState();
         DestroyAllTeammateGlows();
         DestroyBridgeEntities();
         DestroyActiveLevers();
@@ -317,6 +319,7 @@ public sealed partial class ItemSpawner
     private void OnRaidMapEnd()
     {
         OnMapVoteMapEnd();
+        ClearWaterSwimState();
         ClearMapMetadata();
         DestroyAllTeammateGlows();
         DestroyBridgeEntities();
@@ -702,23 +705,7 @@ public sealed partial class ItemSpawner
 
     private void DisableIndoorWaterTriggers()
     {
-        try
-        {
-            int disabled = 0;
-            foreach (CBaseEntity ent in Utilities.FindAllEntitiesByDesignerName<CBaseEntity>("trigger_hurt"))
-            {
-                if (!ent.IsValid) continue;
-                string name = ent.Entity?.Name ?? "";
-                if (name.EndsWith("v26_water_restored_181", StringComparison.OrdinalIgnoreCase))
-                {
-                    ent.AcceptInput("Disable");
-                    disabled++;
-                }
-            }
-            if (disabled > 0)
-                Log($"WATER_INDOOR_DISABLED count={disabled}");
-        }
-        catch { }
+        RefreshSwimmableWaterZones();
     }
 
     private HookResult OnRaidPlayerSpawn(EventPlayerSpawn ev, GameEventInfo info)
@@ -1028,13 +1015,19 @@ public sealed partial class ItemSpawner
             CCSPlayerController? victim = victimPawn?.OriginalController.Value;
             if (victim == null || !victim.IsValid || victim.IsBot) return HookResult.Continue;
 
-            // Block shallow indoor water trigger_hurt damage (ONLY Ocean & River at Z <= -180 should kill!)
+            // Water is now non-lethal and swimmable on Spaceport/Zero Dam/Tide Prison:
+            // block water trigger_hurt damage & splashdown fall damage when plunging into water!
             CBaseEntity? infEnt = dmgInfo.Inflictor.Value;
             CBaseEntity? atkEnt = dmgInfo.Attacker.Value;
             bool isTriggerHurt =
                 (infEnt != null && infEnt.IsValid && string.Equals(infEnt.DesignerName, "trigger_hurt", StringComparison.OrdinalIgnoreCase)) ||
                 (atkEnt != null && atkEnt.IsValid && string.Equals(atkEnt.DesignerName, "trigger_hurt", StringComparison.OrdinalIgnoreCase));
-            if (isTriggerHurt && victimPawn?.AbsOrigin != null && victimPawn.AbsOrigin.Z > -180f)
+            if (isTriggerHurt)
+            {
+                dmgInfo.Damage = 0f;
+                return HookResult.Handled;
+            }
+            if (((uint)dmgInfo.BitsDamageType & 32u) != 0 && IsPlayerProtectedFromWaterFallDamage(victim))
             {
                 dmgInfo.Damage = 0f;
                 return HookResult.Handled;
@@ -1433,6 +1426,7 @@ public sealed partial class ItemSpawner
         CCSPlayerController? victim = ev.Userid;
         if (victim == null || !victim.IsValid || victim.IsBot || victim.IsHLTV) return HookResult.Continue;
 
+        OnWaterSwimPlayerDeath(victim);
         CloseInventoryUi(victim);
         CloseArmoryUi(victim);
         CloseContainerSearchUi(victim);

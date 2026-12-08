@@ -192,6 +192,7 @@ public sealed partial class ItemSpawner : BasePlugin
         RegisterListener<Listeners.OnClientDisconnect>(slot =>
         {
             useTracker.Remove(slot);
+            OnWaterSwimPlayerDisconnect(slot);
             invLiteOpenSlots.Remove(slot);
             CloseInventoryForSlot(slot);
             CloseArmoryForSlot(slot);
@@ -935,6 +936,7 @@ public sealed partial class ItemSpawner : BasePlugin
     private void OnTick()
     {
         float now = Server.CurrentTime;
+        TickWaterSwim(now);
 
         // Maintain world loot entities and clamp runaway fling velocity
         for (int i = worldItems.Count - 1; i >= 0; i--)
