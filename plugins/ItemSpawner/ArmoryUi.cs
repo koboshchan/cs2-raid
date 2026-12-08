@@ -77,37 +77,83 @@ public sealed partial class ItemSpawner
 
     private const int MediShotUnitPrice = 55;
     private const int DefaultSsgStartBalance = 16000;
-    private const int ArmoryMaxBuyMags = 8;
-    private const int PhysicalMaxReserveMags = 9;
+    private const int MaxCartRows = 18;
+    private const int MaxMediShotsInCart = 12;
+
+    private static int GetCaliberPackStep(string caliberId) =>
+        CaliberById.TryGetValue(caliberId, out var cal) ? Math.Max(1, cal.DefaultMagSize) : 30;
+
+    private static int GetCaliberCartMaxRounds(string caliberId) =>
+        string.Equals(caliberId, "338mag", StringComparison.OrdinalIgnoreCase) ? 60 : 300;
+
+    private sealed class CartRowBinding
+    {
+        public required string Kind; // "p1", "p2", "ps", "armor", "ammo", "med"
+        public string? CaliberId;
+        public AmmoTier AmmoTier;
+    }
 
     private sealed class ArmoryCart
     {
-        public string ActiveTab = "TabRif"; // TabRif, TabMid, TabPis
-        public AmmoTier SelectedAmmoTier = AmmoTier.Lv4; // Lv3 Blue, Lv4 Purple, Lv5 Gold
+        public string ActiveTab = "TabRif"; // TabRif, TabMid, TabPis, TabSup
         public string? Primary1;
         public string? Primary2;
         public string? Sidearm;
         public string? Armor; // "armor_lv4", "armor_lv5", "armor_lv6"
-        public int Pri1Mags = 2;
-        public int Pri2Mags = 2;
-        public int SidearmMags = 2;
+        public Dictionary<(string CaliberId, AmmoTier Tier), int> AmmoLines = new();
+        public List<(string CaliberId, AmmoTier Tier)> AmmoOrder = new();
         public int MediShots = 2;
-        public string Message = "Select weapons, Lv4-6 armor, per-mag ammo & Enhanced Injectors.";
+        public string Message = "Select guns, armor, mixed-level ammo & Enhanced Injectors.";
 
-        public ArmoryCart Clone() => new()
+        public void AddAmmoRounds(string caliberId, AmmoTier tier, int deltaRounds)
         {
-            ActiveTab = ActiveTab,
-            SelectedAmmoTier = SelectedAmmoTier,
-            Primary1 = Primary1,
-            Primary2 = Primary2,
-            Sidearm = Sidearm,
-            Armor = Armor,
-            Pri1Mags = Pri1Mags,
-            Pri2Mags = Pri2Mags,
-            SidearmMags = SidearmMags,
-            MediShots = MediShots,
-            Message = "Loaded previous loadout.",
-        };
+            if (!CaliberById.TryGetValue(caliberId, out var cal)) return;
+            AmmoTier normTier = cal.SingleStandardTier ? AmmoTier.Lv6 : tier;
+            var key = (cal.Id, normTier);
+            int cur = AmmoLines.TryGetValue(key, out int prev) ? prev : 0;
+            int next = Math.Clamp(cur + deltaRounds, 0, GetCaliberCartMaxRounds(cal.Id));
+            if (next <= 0)
+            {
+                AmmoLines.Remove(key);
+                AmmoOrder.Remove(key);
+            }
+            else
+            {
+                AmmoLines[key] = next;
+                if (!AmmoOrder.Contains(key))
+                    AmmoOrder.Add(key);
+            }
+        }
+
+        public int GetAmmoRounds(string caliberId, AmmoTier tier)
+        {
+            if (!CaliberById.TryGetValue(caliberId, out var cal)) return 0;
+            AmmoTier normTier = cal.SingleStandardTier ? AmmoTier.Lv6 : tier;
+            return AmmoLines.TryGetValue((cal.Id, normTier), out int rds) ? rds : 0;
+        }
+
+        public ArmoryCart Clone()
+        {
+            ArmoryCart copy = new()
+            {
+                ActiveTab = ActiveTab,
+                Primary1 = Primary1,
+                Primary2 = Primary2,
+                Sidearm = Sidearm,
+                Armor = Armor,
+                MediShots = MediShots,
+                Message = "Loaded previous loadout.",
+            };
+            foreach (var key in AmmoOrder)
+            {
+                if (AmmoLines.TryGetValue(key, out int rds) && rds > 0)
+                {
+                    copy.AmmoOrder.Add(key);
+                    copy.AmmoLines[key] = rds;
+                }
+            }
+            return copy;
+        }
 
         public int WeaponCost()
         {
@@ -122,24 +168,23 @@ public sealed partial class ItemSpawner
         public int SupplyCost()
         {
             int c = MediShots * MediShotUnitPrice;
-            int AmmoPackCost(string? wid, int packs)
+            foreach (var kv in AmmoLines)
             {
-                if (wid == null || packs <= 0 || !ArmoryById.TryGetValue(wid, out var d)) return 0;
-                return packs * GetAmmoMagPrice(d, SelectedAmmoTier);
+                if (kv.Value <= 0 || !CaliberById.TryGetValue(kv.Key.CaliberId, out var cal)) continue;
+                c += kv.Value * GetAmmoRoundPrice(cal, kv.Key.Tier);
             }
-            c += AmmoPackCost(Primary1, Pri1Mags);
-            c += AmmoPackCost(Primary2, Pri2Mags);
-            c += AmmoPackCost(Sidearm, SidearmMags);
             return c;
         }
 
         public int TotalCost() => WeaponCost() + SupplyCost();
 
-        public int StagedSlotCount() =>
+        public int CartLineCount() =>
             (Primary1 != null ? 1 : 0) +
             (Primary2 != null ? 1 : 0) +
             (Sidearm != null ? 1 : 0) +
-            (Armor != null ? 1 : 0);
+            (Armor != null ? 1 : 0) +
+            AmmoOrder.Count(k => AmmoLines.TryGetValue(k, out int r) && r > 0) +
+            (MediShots > 0 ? 1 : 0);
     }
 
     private sealed class ArmoryUiSession
@@ -148,6 +193,7 @@ public sealed partial class ItemSpawner
         public required ulong SteamId;
         public required uint PlayerRaw;
         public required ArmoryCart Cart;
+        public List<CartRowBinding> RenderedRows = new();
     }
 
     private readonly Dictionary<ulong, ArmoryCart> lastConfirmedCarts = new();
@@ -381,18 +427,23 @@ public sealed partial class ItemSpawner
         try
         {
             CCSCustomHudLayout hud = EnsureArmoryHud(out bool fresh);
-            ArmoryCart cart = lastConfirmedCarts.TryGetValue(player.SteamID, out ArmoryCart? prev)
-                ? prev.Clone()
-                : new ArmoryCart
+            ArmoryCart cart;
+            if (lastConfirmedCarts.TryGetValue(player.SteamID, out ArmoryCart? prev))
+            {
+                cart = prev.Clone();
+            }
+            else
+            {
+                cart = new ArmoryCart
                 {
                     Primary1 = "ak47",
                     Sidearm = "deagle",
                     Armor = "armor_lv4",
-                    SelectedAmmoTier = AmmoTier.Lv4,
-                    Pri1Mags = 2,
-                    SidearmMags = 2,
                     MediShots = 2,
                 };
+                cart.AddAmmoRounds("762x39", AmmoTier.Lv4, 60);
+                cart.AddAmmoRounds("357_50", AmmoTier.Lv4, 14);
+            }
 
             ArmoryUiSession session = new()
             {
@@ -502,12 +553,13 @@ public sealed partial class ItemSpawner
             return true;
         }
 
-        if (id is "tab_rif" or "tab_mid" or "tab_pis")
+        if (id is "tab_rif" or "tab_mid" or "tab_pis" or "tab_sup")
         {
             cart.ActiveTab = id switch
             {
                 "tab_mid" => "TabMid",
                 "tab_pis" => "TabPis",
+                "tab_sup" => "TabSup",
                 _ => "TabRif",
             };
             RenderArmoryUi(shopHud, player, session);
@@ -525,45 +577,79 @@ public sealed partial class ItemSpawner
             return true;
         }
 
+        // AMMO & MEDS tab direct tier add buttons: add_ammo_<caliber>_<3|4|5|6>
+        if (id.StartsWith("add_ammo_", StringComparison.Ordinal))
+        {
+            string rest = id.Substring("add_ammo_".Length);
+            int lastUs = rest.LastIndexOf('_');
+            if (lastUs > 0 && int.TryParse(rest.AsSpan(lastUs + 1), out int lvl))
+            {
+                string calId = rest.Substring(0, lastUs);
+                AmmoTier tier = lvl switch
+                {
+                    3 => AmmoTier.Lv3,
+                    4 => AmmoTier.Lv4,
+                    5 => AmmoTier.Lv5,
+                    6 => AmmoTier.Lv6,
+                    _ => AmmoTier.Lv4,
+                };
+                int step = GetCaliberPackStep(calId);
+                cart.AddAmmoRounds(calId, tier, step);
+                if (CaliberById.TryGetValue(calId, out var cal))
+                    cart.Message = $"Added +{step} rds {cal.DisplayName} {GetAmmoShortName(cal, tier)} (LV{(int)tier}).";
+                RenderArmoryUi(shopHud, player, session);
+                return true;
+            }
+        }
+
+        if (id == "add_med_1")
+        {
+            cart.MediShots = Math.Min(MaxMediShotsInCart, cart.MediShots + 1);
+            cart.Message = $"Added +1 Enhanced Injector ({cart.MediShots} in cart).";
+            RenderArmoryUi(shopHud, player, session);
+            return true;
+        }
+
+        // Scrollable Supply Cart row actions: cr_<i>_m, cr_<i>_p, cr_<i>_rem
+        if (id.StartsWith("cr_", StringComparison.Ordinal))
+        {
+            string[] cp = id.Split('_');
+            if (cp.Length == 3 && int.TryParse(cp[1], out int rIdx) && rIdx >= 0 && rIdx < session.RenderedRows.Count)
+            {
+                CartRowBinding b = session.RenderedRows[rIdx];
+                string act = cp[2];
+                if (act == "rem")
+                {
+                    if (b.Kind == "p1") { cart.Primary1 = cart.Primary2; cart.Primary2 = null; }
+                    else if (b.Kind == "p2") cart.Primary2 = null;
+                    else if (b.Kind == "ps") cart.Sidearm = null;
+                    else if (b.Kind == "armor") cart.Armor = null;
+                }
+                else if (b.Kind == "ammo" && b.CaliberId != null)
+                {
+                    int step = GetCaliberPackStep(b.CaliberId);
+                    cart.AddAmmoRounds(b.CaliberId, b.AmmoTier, act == "p" ? step : -step);
+                }
+                else if (b.Kind == "med")
+                {
+                    cart.MediShots = Math.Clamp(cart.MediShots + (act == "p" ? 1 : -1), 0, MaxMediShotsInCart);
+                }
+                RenderArmoryUi(shopHud, player, session);
+                return true;
+            }
+        }
+
         switch (id)
         {
-            case "ammo_tier_3":
-                cart.SelectedAmmoTier = AmmoTier.Lv3;
-                cart.Message = "Selected LV3 BLUE ammo (stacks to 60, AWP to 20).";
-                break;
-            case "ammo_tier_4":
-                cart.SelectedAmmoTier = AmmoTier.Lv4;
-                cart.Message = "Selected LV4 PURPLE ammo (stacks to 60, AWP to 20).";
-                break;
-            case "ammo_tier_5":
-                cart.SelectedAmmoTier = AmmoTier.Lv5;
-                cart.Message = "Selected LV5 GOLD ammo (stacks to 60, AWP to 20).";
-                break;
-            case "sup_p1_m": cart.Pri1Mags = Math.Max(0, cart.Pri1Mags - 1); break;
-            case "sup_p1_p": cart.Pri1Mags = Math.Min(ArmoryMaxBuyMags, cart.Pri1Mags + 1); break;
-            case "sup_p2_m": cart.Pri2Mags = Math.Max(0, cart.Pri2Mags - 1); break;
-            case "sup_p2_p": cart.Pri2Mags = Math.Min(ArmoryMaxBuyMags, cart.Pri2Mags + 1); break;
-            case "sup_ps_m": cart.SidearmMags = Math.Max(0, cart.SidearmMags - 1); break;
-            case "sup_ps_p": cart.SidearmMags = Math.Min(ArmoryMaxBuyMags, cart.SidearmMags + 1); break;
-            case "sup_med_m": cart.MediShots = Math.Max(0, cart.MediShots - 1); break;
-            case "sup_med_p": cart.MediShots = Math.Min(6, cart.MediShots + 1); break;
             case "act_clear":
                 cart.Primary1 = null;
                 cart.Primary2 = null;
                 cart.Sidearm = null;
                 cart.Armor = null;
-                cart.Pri1Mags = 0;
-                cart.Pri2Mags = 0;
-                cart.SidearmMags = 0;
+                cart.AmmoLines.Clear();
+                cart.AmmoOrder.Clear();
                 cart.MediShots = 0;
                 cart.Message = "Cart cleared.";
-                break;
-            case "act_maxammo":
-                if (cart.Primary1 != null) cart.Pri1Mags = ArmoryMaxBuyMags;
-                if (cart.Primary2 != null) cart.Pri2Mags = ArmoryMaxBuyMags;
-                if (cart.Sidearm != null) cart.SidearmMags = ArmoryMaxBuyMags;
-                cart.MediShots = 4;
-                cart.Message = $"Maxed spare magazines ({ArmoryMaxBuyMags}) & 4 MediShots.";
                 break;
             case "act_rebuy":
                 if (lastConfirmedCarts.TryGetValue(player.SteamID, out ArmoryCart? prev))
@@ -589,7 +675,7 @@ public sealed partial class ItemSpawner
         if (item.Category == "armor")
         {
             cart.Armor = string.Equals(cart.Armor, item.Id, StringComparison.OrdinalIgnoreCase) ? null : item.Id;
-            cart.Message = cart.Armor != null ? $"Staged {item.Name} (${item.Price:N0})." : "Removed CS2 armor.";
+            cart.Message = cart.Armor != null ? $"Added {item.Name} (${item.Price:N0})." : "Removed armor.";
             return;
         }
 
@@ -598,14 +684,12 @@ public sealed partial class ItemSpawner
             if (string.Equals(cart.Sidearm, item.Id, StringComparison.OrdinalIgnoreCase))
             {
                 cart.Sidearm = null;
-                cart.SidearmMags = 0;
                 cart.Message = $"Removed {item.Name}.";
             }
             else
             {
                 cart.Sidearm = item.Id;
-                if (cart.SidearmMags <= 0) cart.SidearmMags = 2;
-                cart.Message = $"Staged sidearm: {item.Name}.";
+                cart.Message = $"Added sidearm: {item.Name}.";
             }
             return;
         }
@@ -614,34 +698,27 @@ public sealed partial class ItemSpawner
         if (string.Equals(cart.Primary1, item.Id, StringComparison.OrdinalIgnoreCase))
         {
             cart.Primary1 = cart.Primary2;
-            cart.Pri1Mags = cart.Pri2Mags;
             cart.Primary2 = null;
-            cart.Pri2Mags = 0;
             cart.Message = $"Removed {item.Name}.";
         }
         else if (string.Equals(cart.Primary2, item.Id, StringComparison.OrdinalIgnoreCase))
         {
             cart.Primary2 = null;
-            cart.Pri2Mags = 0;
             cart.Message = $"Removed {item.Name}.";
         }
         else if (cart.Primary1 == null)
         {
             cart.Primary1 = item.Id;
-            cart.Pri1Mags = 2;
-            cart.Message = $"Staged Primary 01: {item.Name}.";
+            cart.Message = $"Added Primary 01: {item.Name}.";
         }
         else if (cart.Primary2 == null)
         {
             cart.Primary2 = item.Id;
-            cart.Pri2Mags = 2;
-            cart.Message = $"Staged Primary 02: {item.Name}.";
+            cart.Message = $"Added Primary 02: {item.Name}.";
         }
         else
         {
-            // Replace Primary 02 cleanly
             cart.Primary2 = item.Id;
-            cart.Pri2Mags = 2;
             cart.Message = $"Replaced Primary 02 with {item.Name}.";
         }
     }
@@ -825,28 +902,36 @@ public sealed partial class ItemSpawner
         }
 
         PlayerBlockInventory inv = GetInventory(player);
-        AmmoTier chosenTier = cart.SelectedAmmoTier is AmmoTier.Lv3 or AmmoTier.Lv4 or AmmoTier.Lv5
-            ? cart.SelectedAmmoTier
-            : AmmoTier.Lv4;
 
-        // Deliver Weapons + Stackable Caliber Ammo (up to 60/stack, AWP .338 up to 20/stack)
-        void DeliverWeapon(string? wid, int sparePacks)
+        // 1. Deliver ALL mixed-level ammo lines from cart (stacked cleanly up to 60, AWP to 20)
+        foreach (var key in cart.AmmoOrder)
+        {
+            if (!cart.AmmoLines.TryGetValue(key, out int rds) || rds <= 0) continue;
+            ItemSelection ammoSpec = BuildAmmoSpec(key.CaliberId, key.Tier);
+            int placedRds = inv.TryAddAmmoRounds(ammoSpec, rds);
+            Log($"SHOP_AMMO_STACK steam={player.SteamID} cal={key.CaliberId} tier={key.Tier} boughtRds={rds} placedRds={placedRds}");
+        }
+
+        // Pick highest bought ammo tier for each weapon's initial chambered mag (fallback Lv4; Lv6 for AWP)
+        AmmoTier ResolveInitialGunTier(ArmoryItemDef def)
+        {
+            AmmoCaliberDef? cal = GetCaliberForDef(def);
+            if (cal == null) return AmmoTier.Lv4;
+            if (cal.SingleStandardTier) return AmmoTier.Lv6;
+            foreach (AmmoTier cand in new[] { AmmoTier.Lv5, AmmoTier.Lv4, AmmoTier.Lv3 })
+            {
+                if (cart.GetAmmoRounds(cal.Id, cand) > 0) return cand;
+            }
+            return AmmoTier.Lv4;
+        }
+
+        // 2. Deliver Weapons
+        void DeliverWeapon(string? wid)
         {
             if (wid == null || !ArmoryById.TryGetValue(wid, out var def)) return;
             try
             {
-                AmmoCaliberDef? cal = GetCaliberForDef(def);
-                int boughtPacks = Math.Clamp(sparePacks, 0, ArmoryMaxBuyMags);
-                AmmoTier gunTier = (cal != null && cal.SingleStandardTier) ? AmmoTier.Lv6 : chosenTier;
-
-                int boughtRounds = boughtPacks * def.MagSize;
-                if (cal != null && boughtRounds > 0)
-                {
-                    ItemSelection ammoSpec = BuildAmmoSpec(cal.Id, gunTier);
-                    int placedRds = inv.TryAddAmmoRounds(ammoSpec, boughtRounds);
-                    Log($"SHOP_AMMO_STACK steam={player.SteamID} gun={def.Id} cal={cal.Id} tier={gunTier} boughtRds={boughtRounds} placedRds={placedRds}");
-                }
-
+                AmmoTier gunTier = ResolveInitialGunTier(def);
                 player.GiveNamedItem(def.DesignerName);
                 void ApplyWeaponInit()
                 {
@@ -880,9 +965,10 @@ public sealed partial class ItemSpawner
             }
         }
 
-        DeliverWeapon(cart.Primary1, cart.Pri1Mags);
-        DeliverWeapon(cart.Primary2, cart.Pri2Mags);
-        DeliverWeapon(cart.Sidearm, cart.SidearmMags);
+        DeliverWeapon(cart.Primary1);
+        DeliverWeapon(cart.Primary2);
+        DeliverWeapon(cart.Sidearm);
+        SyncPlayerAmmo(player);
 
         // Deliver Enhanced Injectors (14020000003) into Pockets / Tactical Belt -> sync to CS2 [X]
         int placedQuick = 0;
@@ -973,8 +1059,8 @@ public sealed partial class ItemSpawner
         SetText("shop_rem", rem.ToString("N0"));
         SetText("shop_w_cost", wCost.ToString("N0"));
         SetText("shop_s_cost", sCost.ToString("N0"));
-        SetText("shop_slots", $"{cart.StagedSlotCount()} / 4 SLOTS");
-        SetText("shop_msg", cart.Message);
+        int lineCount = cart.CartLineCount();
+        SetText("shop_slots", $"{lineCount} ITEM{(lineCount == 1 ? "" : "S")} IN CART");
 
         // Active Tab & Pre-Game lock state
         bool preGameLocked = IsArmoryPreGameLocked();
@@ -983,11 +1069,9 @@ public sealed partial class ItemSpawner
         SetCls(ShopRootId, "TabRif", cart.ActiveTab == "TabRif");
         SetCls(ShopRootId, "TabMid", cart.ActiveTab == "TabMid");
         SetCls(ShopRootId, "TabPis", cart.ActiveTab == "TabPis");
-        SetCls(ShopRootId, "AmmoLv3", cart.SelectedAmmoTier == AmmoTier.Lv3);
-        SetCls(ShopRootId, "AmmoLv4", cart.SelectedAmmoTier == AmmoTier.Lv4);
-        SetCls(ShopRootId, "AmmoLv5", cart.SelectedAmmoTier == AmmoTier.Lv5);
+        SetCls(ShopRootId, "TabSup", cart.ActiveTab == "TabSup");
 
-        // Tile selection highlights
+        // Tile selection highlights (Weapons & Armor)
         foreach (ArmoryItemDef item in ArmoryCatalog)
         {
             bool isSel = string.Equals(cart.Primary1, item.Id, StringComparison.OrdinalIgnoreCase) ||
@@ -995,61 +1079,157 @@ public sealed partial class ItemSpawner
                          string.Equals(cart.Sidearm, item.Id, StringComparison.OrdinalIgnoreCase) ||
                          string.Equals(cart.Armor, item.Id, StringComparison.OrdinalIgnoreCase);
             SetCls("buy_" + item.Id, "Sel", isSel);
-            if (QuickSidearmIds.Contains(item.Id))
-                SetCls("qbuy_" + item.Id, "Sel", isSel);
         }
 
-        // Staged Loadout 2x2 boxes
-        static string SlotLabel(string? wid) =>
-            wid != null && ArmoryById.TryGetValue(wid, out var d) ? $"{d.Name}  ${d.Price:N0}" : "EMPTY";
-        SetText("st_p1", SlotLabel(cart.Primary1));
-        SetText("st_p2", SlotLabel(cart.Primary2));
-        SetText("st_ps", SlotLabel(cart.Sidearm));
-        SetText("st_ar", SlotLabel(cart.Armor));
-
-        // Live Ammo Supply rows
-        void RenderSupplyRow(string prefix, string? wid, int mags)
+        // AMMO & MEDS Tab: highlight calibers matching staged guns & show cart round counts on each tier button
+        HashSet<string> stagedCalibers = new(StringComparer.OrdinalIgnoreCase);
+        foreach (string? wid in new[] { cart.Primary1, cart.Primary2, cart.Sidearm })
         {
-            string rowId = "sup_row_" + prefix;
-            bool visible = wid != null && ArmoryById.TryGetValue(wid, out _);
-            SetCls(rowId, "show", visible);
-            foreach (ArmoryItemDef d in ArmoryCatalog)
+            if (wid != null && ArmoryById.TryGetValue(wid, out var wdef) && !string.IsNullOrEmpty(wdef.CaliberId))
+                stagedCalibers.Add(wdef.CaliberId);
+        }
+        foreach (AmmoCaliberDef cal in AmmoCalibers)
+        {
+            SetCls("cal_" + cal.Id, "InLoadout", stagedCalibers.Contains(cal.Id));
+            AmmoTier[] tiers = cal.SingleStandardTier
+                ? new[] { AmmoTier.Lv6 }
+                : new[] { AmmoTier.Lv3, AmmoTier.Lv4, AmmoTier.Lv5 };
+            foreach (AmmoTier t in tiers)
             {
-                if (d.Category == "armor") continue;
-                SetCls(rowId, "W_" + d.Id, visible && string.Equals(d.Id, wid, StringComparison.OrdinalIgnoreCase));
-            }
-            if (visible && ArmoryById.TryGetValue(wid!, out var def))
-            {
-                AmmoCaliberDef? cal = GetCaliberForDef(def);
-                AmmoTier effectiveTier = (cal != null && cal.SingleStandardTier) ? AmmoTier.Lv6 : cart.SelectedAmmoTier;
-                int magPrice = GetAmmoMagPrice(def, effectiveTier);
-                int rowCost = mags * magPrice;
-                string calName = cal?.DisplayName ?? "AMMO";
-                string shortName = cal != null ? GetAmmoShortName(cal, effectiveTier) : "";
-                string tierStr = effectiveTier switch
-                {
-                    AmmoTier.Lv3 => "LV3 BLUE",
-                    AmmoTier.Lv4 => "LV4 PURP",
-                    AmmoTier.Lv5 => "LV5 GOLD",
-                    AmmoTier.Lv6 => "LV6 RED",
-                    _ => "LV4",
-                };
-                SetText($"sup_{prefix}_nm", $"{calName} {shortName}");
-                SetText($"sup_{prefix}_sub", $"{tierStr}  •  ${magPrice}/mag ({def.MagSize}r)");
-                SetText($"sup_{prefix}_qty", $"{mags} MAG");
-                SetText($"sup_{prefix}_tot", $"${rowCost:N0}");
+                int rds = cart.GetAmmoRounds(cal.Id, t);
+                string btnId = $"add_ammo_{cal.Id}_{(int)t}";
+                SetCls(btnId, "HasCart", rds > 0);
+                SetText($"ac_{cal.Id}_{(int)t}", rds > 0 ? $"{rds}r" : "+ADD");
             }
         }
 
-        RenderSupplyRow("p1", cart.Primary1, cart.Pri1Mags);
-        RenderSupplyRow("p2", cart.Primary2, cart.Pri2Mags);
-        RenderSupplyRow("ps", cart.Sidearm, cart.SidearmMags);
+        // Helper to swap icon class cleanly on scrollable cart rows
+        void SetCartIcon(string panel, string? iconClass)
+        {
+            if (cache.AppliedIconClasses.TryGetValue(panel, out string? prev) && prev != iconClass)
+            {
+                string oldCls = prev;
+                cache.AppliedIconClasses.Remove(panel);
+                queue.Enqueue(() =>
+                {
+                    if (shopHud != null && shopHud.IsValid && shopHud.EntityHandle.Raw == hudRaw &&
+                        player.IsValid && player.EntityHandle.Raw == playerRaw)
+                    {
+                        NativeAPI.SetHasClassForPlayer(hudHandle, playerHandle, panel, oldCls, false);
+                    }
+                });
+            }
+            if (!string.IsNullOrEmpty(iconClass) && (!cache.AppliedIconClasses.TryGetValue(panel, out string? cur) || cur != iconClass))
+            {
+                string newCls = iconClass;
+                cache.AppliedIconClasses[panel] = newCls;
+                queue.Enqueue(() =>
+                {
+                    if (shopHud != null && shopHud.IsValid && shopHud.EntityHandle.Raw == hudRaw &&
+                        player.IsValid && player.EntityHandle.Raw == playerRaw)
+                    {
+                        NativeAPI.SetHasClassForPlayer(hudHandle, playerHandle, panel, newCls, true);
+                    }
+                });
+            }
+        }
 
-        // Enhanced Injector row (always visible)
-        SetText("sup_med_nm", "Enhanced Injector");
-        SetText("sup_med_sub", $"POCKETS/BELT [X]  •  ${MediShotUnitPrice}/each");
-        SetText("sup_med_qty", $"{cart.MediShots} QTY");
-        SetText("sup_med_tot", $"${cart.MediShots * MediShotUnitPrice:N0}");
+        // Build unified scrollable Supply Cart rows (Guns -> Armor -> Mixed Ammo Lines -> Enhanced Injector)
+        List<(CartRowBinding Bind, string Name, string Sub, string Qty, string Tot, string IconCls, string KindCls, bool Stepper)> rows = new();
+
+        void AddGunRow(string slotKind, string slotTag, string? wid)
+        {
+            if (wid == null || !ArmoryById.TryGetValue(wid, out var d)) return;
+            AmmoCaliberDef? cal = GetCaliberForDef(d);
+            string sub = cal != null ? $"{slotTag}  •  {cal.DisplayName}" : slotTag;
+            rows.Add((new CartRowBinding { Kind = slotKind }, d.Name, sub, "", $"${d.Price:N0}", "IC_w_" + d.Id, "KindGun", false));
+        }
+
+        AddGunRow("p1", "PRIMARY 01", cart.Primary1);
+        AddGunRow("p2", "PRIMARY 02", cart.Primary2);
+        AddGunRow("ps", "SIDEARM", cart.Sidearm);
+
+        if (cart.Armor != null && ArmoryById.TryGetValue(cart.Armor, out var arDef))
+        {
+            var (dur, kcls) = arDef.Id.ToLowerInvariant() switch
+            {
+                "armor_lv6" => ("150 DUR", "KindArm6"),
+                "armor_lv5" => ("125 DUR", "KindArm5"),
+                _ => ("100 DUR", "KindArm4"),
+            };
+            rows.Add((new CartRowBinding { Kind = "armor" }, arDef.Name, $"DF ARMOR  •  {dur}", "", $"${arDef.Price:N0}", "IC_armor", kcls, false));
+        }
+
+        foreach (var key in cart.AmmoOrder)
+        {
+            if (!cart.AmmoLines.TryGetValue(key, out int rds) || rds <= 0) continue;
+            if (!CaliberById.TryGetValue(key.CaliberId, out var cal)) continue;
+            int unitPr = GetAmmoRoundPrice(cal, key.Tier);
+            int subTot = rds * unitPr;
+            string shortNm = GetAmmoShortName(cal, key.Tier);
+            string tierLbl = key.Tier switch
+            {
+                AmmoTier.Lv3 => "LV3 BLUE",
+                AmmoTier.Lv4 => "LV4 PURP",
+                AmmoTier.Lv5 => "LV5 GOLD",
+                AmmoTier.Lv6 => "LV6 RED",
+                _ => "LV4",
+            };
+            string kcls = $"KindLv{(int)key.Tier}";
+            string ic = GetAmmoIconClass(cal.Id, key.Tier);
+            rows.Add((
+                new CartRowBinding { Kind = "ammo", CaliberId = cal.Id, AmmoTier = key.Tier },
+                $"{cal.DisplayName} {shortNm}",
+                $"{tierLbl}  •  ${unitPr}/rd",
+                $"{rds} RDS",
+                $"${subTot:N0}",
+                ic,
+                kcls,
+                true));
+        }
+
+        if (cart.MediShots > 0)
+        {
+            rows.Add((
+                new CartRowBinding { Kind = "med" },
+                "Enhanced Injector",
+                $"QUICK-USE [X]  •  ${MediShotUnitPrice}/ea",
+                $"{cart.MediShots} QTY",
+                $"${cart.MediShots * MediShotUnitPrice:N0}",
+                "IC_med",
+                "KindMed",
+                true));
+        }
+
+        session.RenderedRows.Clear();
+        string[] allKindClasses = { "KindGun", "KindArm4", "KindArm5", "KindArm6", "KindLv3", "KindLv4", "KindLv5", "KindLv6", "KindMed" };
+
+        for (int i = 0; i < MaxCartRows; i++)
+        {
+            string pid = $"cr_{i}";
+            if (i < rows.Count)
+            {
+                var r = rows[i];
+                session.RenderedRows.Add(r.Bind);
+                SetCls(pid, "show", true);
+                SetCls(pid, "HasStepper", r.Stepper);
+                foreach (string kc in allKindClasses)
+                    SetCls(pid, kc, kc == r.KindCls);
+                SetCartIcon(pid, r.IconCls);
+                SetText($"{pid}_nm", r.Name);
+                SetText($"{pid}_sub", r.Sub);
+                SetText($"{pid}_qty", r.Qty);
+                SetText($"{pid}_tot", r.Tot);
+            }
+            else
+            {
+                SetCls(pid, "show", false);
+                SetCls(pid, "HasStepper", false);
+                foreach (string kc in allKindClasses)
+                    SetCls(pid, kc, false);
+                SetCartIcon(pid, null);
+            }
+        }
     }
 
     private void OnWeaponEntitySpawned(CEntityInstance entity)

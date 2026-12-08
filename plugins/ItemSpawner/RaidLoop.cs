@@ -27,7 +27,7 @@ public sealed partial class ItemSpawner
     private const int OperatorSelectDurationSec = 25;
     private const int PrepArmoryDurationSec = 45;
     private const int DeployFreezeDurationSec = 5;
-    private const int ActiveRaidDurationSec = 1800; // 30 minutes
+    private const int ActiveRaidDurationSec = 2100; // 35 minutes (starts ONLY after 5s deploy freeze!)
     private const int ExtractionCountdownSec = 300; // 5 minutes
     private const int RaidEndSummarySec = 12;
 
@@ -1514,6 +1514,12 @@ public sealed partial class ItemSpawner
         float now = Server.CurrentTime;
         List<CCSPlayerController> humans = GetHumanPlayers();
 
+        if (raidPhase is RaidPhase.Lobby or RaidPhase.OperatorSelect or RaidPhase.Prep or RaidPhase.Deploy)
+        {
+            // Keep CS2 top round clock held cleanly at 35:00 until 5s deployment freeze ends!
+            SyncCs2RoundTimer(ActiveRaidDurationSec);
+        }
+
         if (raidPhase == RaidPhase.Lobby)
         {
             if (pendingMapResetToLobby)
@@ -1864,11 +1870,26 @@ public sealed partial class ItemSpawner
         Log($"RAID_PHASE Deploy match={raidMatchId} squads={squadSpawns.Count} players={humans.Count}");
     }
 
+    private static void SyncCs2RoundTimer(int durationSec)
+    {
+        try
+        {
+            CCSGameRulesProxy? proxy = Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules").FirstOrDefault();
+            CCSGameRules? gr = proxy?.GameRules;
+            if (proxy == null || !proxy.IsValid || gr == null) return;
+            gr.RoundTime = durationSec;
+            gr.RoundStartTime = Server.CurrentTime;
+            Utilities.SetStateChanged(proxy, "CCSGameRulesProxy", "m_pGameRules");
+        }
+        catch { }
+    }
+
     private void BeginActiveRaidPhase()
     {
         raidPhase = RaidPhase.Active;
         raidPhaseEndsAt = Server.CurrentTime + ActiveRaidDurationSec;
         lastPhaseAnnouncedSec = -1;
+        SyncCs2RoundTimer(ActiveRaidDurationSec);
 
         foreach (CCSPlayerController p in GetHumanPlayers())
         {
@@ -1878,7 +1899,7 @@ public sealed partial class ItemSpawner
         }
 
         Server.PrintToChatAll("\x04==========================================");
-        Server.PrintToChatAll("\x04[SPACEPORT RAID LIVE]\x01 30:00 on the clock!");
+        Server.PrintToChatAll("\x04[SPACEPORT RAID LIVE]\x01 35:00 on the clock!");
         if (IsDynamicBridgeMap())
             Server.PrintToChatAll(GetBridgeStatusChatLine());
         Server.PrintToChatAll("\x10• Objective:\x01 Loot Spaceport, pull any \x042 of 4 Extraction Levers [E]\x01 (Blue Room, Centrifuge, Black Chamber, Buoyancy Lab) -> Extract at Central Square Helipad!");

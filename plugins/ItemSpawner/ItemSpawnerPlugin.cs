@@ -18,7 +18,7 @@ using CounterStrikeSharp.API.Modules.Utils;
 public sealed partial class ItemSpawner : BasePlugin
 {
     public override string ModuleName => "ItemSpawner";
-    public override string ModuleVersion => "1.7.5-loot-200";
+    public override string ModuleVersion => "1.8.0-armory-ammo-tab";
     public override string ModuleAuthor => "koboshchan";
     private bool pluginUnloaded;
 
