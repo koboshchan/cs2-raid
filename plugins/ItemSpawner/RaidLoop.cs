@@ -239,6 +239,7 @@ public sealed partial class ItemSpawner
         DestroyBridgeEntities();
         DestroyActiveLevers();
         CloseAllLobbyUis(destroyHud: true);
+        CloseAllMapVoteUis(destroyHud: true);
         CloseAllExtractHuds(destroyHud: true);
         ssgHttp.Dispose();
     }
@@ -250,6 +251,7 @@ public sealed partial class ItemSpawner
         bridgeStateInitialized = false;
         DestroyActiveLevers();
         CloseAllLobbyUis(destroyHud: true);
+        CloseAllMapVoteUis(destroyHud: true);
         CloseAllExtractHuds(destroyHud: true);
         spaceportExposureVol = null;
         spaceportTonemapCtrl = null;
@@ -326,6 +328,7 @@ public sealed partial class ItemSpawner
         bridgeStateInitialized = false;
         DestroyActiveLevers();
         CloseAllLobbyUis(destroyHud: true);
+        CloseAllMapVoteUis(destroyHud: true);
         CloseAllExtractHuds(destroyHud: true);
         spaceportExposureVol = null;
         spaceportTonemapCtrl = null;
@@ -844,6 +847,7 @@ public sealed partial class ItemSpawner
     private void OnRaidClientDisconnect(int slot)
     {
         CloseLobbyForSlot(slot);
+        CloseMapVoteForSlot(slot);
         HideExtractHudForSlot(slot);
         lobbyCaches.Remove(slot);
         lobbyRenderQueues.Remove(slot);
@@ -2010,6 +2014,7 @@ public sealed partial class ItemSpawner
         CloseAllInventoryUis(destroyHud: true);
         CloseAllArmoryUis(destroyHud: true);
         CloseAllLobbyUis(destroyHud: true);
+        CloseAllMapVoteUis(destroyHud: true);
         CloseAllExtractHuds(destroyHud: true);
         stagedDeployCarts.Clear();
         activeRaidLoadouts.Clear();

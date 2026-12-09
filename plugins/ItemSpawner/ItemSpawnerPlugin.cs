@@ -480,6 +480,7 @@ public sealed partial class ItemSpawner : BasePlugin
             manifest.AddResource("panorama/layout/custom_game/raid_inventory.vxml");
             manifest.AddResource("panorama/layout/custom_game/raid_shop.vxml");
             manifest.AddResource("panorama/layout/custom_game/raid_lobby.vxml");
+            manifest.AddResource("panorama/layout/custom_game/raid_mapvote.vxml");
             manifest.AddResource("panorama/layout/custom_game/raid_inv_lite.vxml");
             manifest.AddResource("panorama/layout/custom_game/raid_ammo_wheel.vxml");
             manifest.AddResource("panorama/layout/custom_game/extracthud.vxml");
@@ -986,11 +987,12 @@ public sealed partial class ItemSpawner : BasePlugin
                 }
             }
         }
-        // Drain Armory & Lobby HUD updates
-        if ((shopRenderQueues.Count > 0 || lobbyRenderQueues.Count > 0) && (Server.TickCount % 3) == 0)
+        // Drain Armory, Lobby & MapVote HUD updates
+        if ((shopRenderQueues.Count > 0 || lobbyRenderQueues.Count > 0 || mapVoteRenderQueues.Count > 0) && (Server.TickCount % 3) == 0)
         {
             DrainArmoryRenderQueues();
             DrainLobbyRenderQueues();
+            DrainMapVoteRenderQueues();
         }
 
         // Tick container progressive search & HUD render queues
@@ -1348,6 +1350,8 @@ public sealed partial class ItemSpawner : BasePlugin
         if (TryHandleArmoryHudClick(player, layout, id))
             return;
         if (HandleLobbyHudClick(player, layout, id))
+            return;
+        if (HandleMapVoteHudClick(player, layout, id))
             return;
 
         if (invHud == null || !invHud.IsValid || !layout.IsValid || layout.EntityHandle.Raw != invHud.EntityHandle.Raw)
