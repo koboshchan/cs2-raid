@@ -231,15 +231,34 @@ public sealed partial class ItemSpawner
                 }
             }
 
-            // 3. Also support embedded VMAP info_target water plane marker: df_water_plane (Z = sea level!)
+            // 3. Also support embedded VMAP info_target water markers:
+            //    - df_water_plane (Z = global sea level)
+            //    - df_water_rect_<halfX>_<halfY>_<depth>_<id> (origin = (cx, cy, surfaceZ), exact 2D ocean/pool zone!)
             foreach (CBaseEntity ent in Utilities.FindAllEntitiesByDesignerName<CBaseEntity>("info_target"))
             {
                 if (!ent.IsValid) continue;
                 string name = ent.Entity?.Name ?? "";
-                if (string.Equals(name, "df_water_plane", StringComparison.OrdinalIgnoreCase) && ent.AbsOrigin != null)
+                if (ent.AbsOrigin == null) continue;
+                if (string.Equals(name, "df_water_plane", StringComparison.OrdinalIgnoreCase))
                 {
                     globalWaterPlaneZ = ent.AbsOrigin.Z;
                     markerWaterCount++;
+                }
+                else if (name.StartsWith("df_water_rect_", StringComparison.OrdinalIgnoreCase))
+                {
+                    string[] parts = name.Split('_');
+                    // df_water_rect_<hx>_<hy>_<depth>_<id>
+                    if (parts.Length >= 6 &&
+                        float.TryParse(parts[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float hx) &&
+                        float.TryParse(parts[4], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float hy) &&
+                        float.TryParse(parts[5], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float depth))
+                    {
+                        float cx = ent.AbsOrigin.X;
+                        float cy = ent.AbsOrigin.Y;
+                        float sz = ent.AbsOrigin.Z;
+                        AddWaterZone(cx - hx, cy - hy, sz - depth, cx + hx, cy + hy, sz + 8f, sz);
+                        markerWaterCount++;
+                    }
                 }
             }
         }
