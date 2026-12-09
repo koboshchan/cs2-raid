@@ -22,6 +22,19 @@
 				}
 			}
 		}
+		"gungame"
+		{
+			"gameModes"
+			{
+				"deathmatch"
+				{
+					"mapgroupsMP"
+					{
+						"mg_dfcs"		""
+					}
+				}
+			}
+		}
 	}
 
 	"mapgroups"
@@ -33,6 +46,7 @@
 			{
 				"kobosh_dfcs_spaceport"		""
 				"kobosh_dfcs_zerodam"		""
+				"kobosh_dfcs_tideprison"	""
 			}
 		}
 	}
