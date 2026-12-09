@@ -1886,7 +1886,8 @@ public sealed partial class ItemSpawner
                 SpawnSpaceportRaidContainers();
         });
 
-        Server.PrintToChatAll($"\x04[Spaceport Raid]\x01 Deploying squads to Spaceport! \x10{DeployFreezeDurationSec}s\x01 tactical freeze...");
+        string mapDisp = PrettyMapDisplayName(Server.MapName ?? "Spaceport");
+        Server.PrintToChatAll($"\x04[{mapDisp} Raid]\x01 Deploying squads to {mapDisp}! \x10{DeployFreezeDurationSec}s\x01 tactical freeze...");
         Log($"RAID_PHASE Deploy match={raidMatchId} squads={squadSpawns.Count} players={humans.Count}");
     }
 
@@ -1911,17 +1912,22 @@ public sealed partial class ItemSpawner
         lastPhaseAnnouncedSec = -1;
         SyncCs2RoundTimer(ActiveRaidDurationSec);
 
+        string mapDisp = PrettyMapDisplayName(Server.MapName ?? "Spaceport");
+        string mapUpper = mapDisp.ToUpperInvariant();
         foreach (CCSPlayerController p in GetHumanPlayers())
         {
             if (p.PawnIsAlive && p.PlayerPawn.Value is { IsValid: true } pawn)
                 SetPawnFrozen(pawn, frozen: false);
-            p.PrintToCenter("RAID LIVE — LOOT SPACEPORT & PULL 2 LEVERS TO EXTRACT!");
+            p.PrintToCenter(HasDirectExtractionZones()
+                ? $"RAID LIVE — LOOT {mapUpper} & REACH AN EXTRACTION ZONE!"
+                : $"RAID LIVE — LOOT {mapUpper} & PULL 2 LEVERS TO EXTRACT!");
         }
 
         Server.PrintToChatAll("\x04==========================================");
-        Server.PrintToChatAll("\x04[SPACEPORT RAID LIVE]\x01 35:00 on the clock!");
-        if (IsDynamicBridgeMap())
-            Server.PrintToChatAll(GetBridgeStatusChatLine());
+        Server.PrintToChatAll($"\x04[{mapUpper} RAID LIVE]\x01 35:00 on the clock!");
+        string bridgeStatus = GetBridgeStatusChatLine();
+        if (!string.IsNullOrEmpty(bridgeStatus))
+            Server.PrintToChatAll(bridgeStatus);
         if (HasDirectExtractionZones())
         {
             Server.PrintToChatAll($"\x10• Objective:\x01 Loot the map and reach any of the \x04{mapExtractions.Count} Extraction Zones\x01 to extract!");

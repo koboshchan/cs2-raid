@@ -34,7 +34,7 @@ public sealed partial class ItemSpawner
     private const float SwimDrag = 6.0f;
     private const float SwimUpSpeed = 195f;
     private const float SwimDiveSpeed = 170f;
-    private const float SurfaceVaultZ = 455f;
+    private const float SurfaceVaultZ = 315f;
     private const float SwimDepthThreshold = 28f; // feet depth below surface to transition from wading to swimming
     private const float FloatEyeClearance = 38f;  // chest/neck depth while treading water at surface
     private const float PlayerEyeOffsetZ = 56f;   // eye height above feet for underwater overlay trigger
@@ -462,17 +462,23 @@ public sealed partial class ItemSpawner
             bool atSurface = depth <= FloatEyeClearance + 18f;
             if (atSurface)
             {
-                if (wantUp && (now - st.LastSurfaceVaultAt) >= 0.40f)
+                if (wantUp && (now - st.LastSurfaceVaultAt) >= 0.55f)
                 {
-                    // Strong Space-bar vault out of the water onto floating docks, piers, rocks, or seawalls!
+                    // Gentle, crisp Space-bar hop onto docks/ledges (with normal gravity restored so it never launches too high!)
                     st.LastSurfaceVaultAt = now;
-                    float horizFwdX = cy * MathF.Max(0f, inFwd) * 195f;
-                    float horizFwdY = sy * MathF.Max(0f, inFwd) * 195f;
+                    if (st.GravityOverridden)
+                    {
+                        pawn.GravityScale = st.SavedGravity;
+                        Utilities.SetStateChanged(pawn, "CBaseEntity", "m_flGravityScale");
+                        st.GravityOverridden = false;
+                    }
+                    float horizFwdX = cy * MathF.Max(0f, inFwd) * 125f;
+                    float horizFwdY = sy * MathF.Max(0f, inFwd) * 125f;
                     Vector vaultVel = new(
-                        MathF.Abs(targetVx) > 20f ? targetVx * 1.15f + horizFwdX * 0.35f : (curVel.X + horizFwdX),
-                        MathF.Abs(targetVy) > 20f ? targetVy * 1.15f + horizFwdY * 0.35f : (curVel.Y + horizFwdY),
+                        MathF.Abs(targetVx) > 20f ? targetVx * 1.05f + horizFwdX * 0.25f : (curVel.X + horizFwdX),
+                        MathF.Abs(targetVy) > 20f ? targetVy * 1.05f + horizFwdY * 0.25f : (curVel.Y + horizFwdY),
                         SurfaceVaultZ);
-                    pawn.Teleport(new Vector(pos.X, pos.Y, pos.Z + 6f), null, vaultVel);
+                    pawn.Teleport(new Vector(pos.X, pos.Y, pos.Z + 3f), null, vaultVel);
                     continue;
                 }
                 else if (!wantDown && targetVz >= -25f)

@@ -376,9 +376,10 @@ public sealed partial class ItemSpawner
 
         Log($"MAPVOTE_INTERMISSION_NATIVE applied=[{string.Join(",", validIndices)}] pool=[{string.Join(",", mapVotePool.Select(m => m.MapName))}]");
 
-        // Safety timer: if EventEndmatchMapvoteSelectingMap doesn't trigger changelevel in time, resolve from votes!
+        // Safety timer: CS2 shows ~10s end-of-match scoreboard BEFORE the 15s map vote UI (~25s total).
+        // Give 40s so EventEndmatchMapvoteSelectingMap always resolves first!
         int epoch = mapVoteEpoch;
-        AddTimer(MapVoteDurationSec + 3.0f, () =>
+        AddTimer(MapVoteDurationSec + 25.0f, () =>
         {
             if (mapVoteEpoch != epoch || raidPhase != RaidPhase.MapVote || nativeChangelevelScheduled) return;
             ResolveAndExecuteNativeVoteWinner("safety_timer");
@@ -404,6 +405,18 @@ public sealed partial class ItemSpawner
             int tally = nativePlayerVotes.Values.Count(v => v == poolIdx);
             Server.PrintToChatAll($"\x04[DFCS Map Vote]\x01 {player.PlayerName} voted for \x10{opt.DisplayName}\x01 ({tally} vote{(tally == 1 ? "" : "s")}).");
             Log($"MAPVOTE_CLIENT_VOTE steam={player.SteamID} name={player.PlayerName} raw={rawIdx} poolIdx={poolIdx} map={opt.MapName}");
+
+            // If all connected human players have now voted, lock in after a brief 2.5s beat so everyone sees the tally!
+            List<CCSPlayerController> humans = GetHumanPlayers();
+            if (humans.Count > 0 && humans.All(h => nativePlayerVotes.ContainsKey(h.SteamID)) && !nativeChangelevelScheduled)
+            {
+                int epoch = mapVoteEpoch;
+                AddTimer(2.5f, () =>
+                {
+                    if (mapVoteEpoch != epoch || raidPhase != RaidPhase.MapVote || nativeChangelevelScheduled) return;
+                    ResolveAndExecuteNativeVoteWinner("all_humans_voted");
+                });
+            }
         }
         return HookResult.Continue;
     }
@@ -413,12 +426,12 @@ public sealed partial class ItemSpawner
         Log($"MAPVOTE_NATIVE_SELECTING count={@event.Count} slot1={@event.Slot1} slot2={@event.Slot2} slot3={@event.Slot3} recordedVotes={nativePlayerVotes.Count}");
         if (raidPhase == RaidPhase.MapVote && !nativeChangelevelScheduled)
         {
-            ResolveAndExecuteNativeVoteWinner("selecting_event");
+            ResolveAndExecuteNativeVoteWinner("selecting_event", @event.Slot1);
         }
         return HookResult.Continue;
     }
 
-    private void ResolveAndExecuteNativeVoteWinner(string reason)
+    private void ResolveAndExecuteNativeVoteWinner(string reason, int nativeSlotFallback = -1)
     {
         if (nativeChangelevelScheduled || mapVotePool.Count == 0) return;
         nativeChangelevelScheduled = true;
@@ -451,11 +464,18 @@ public sealed partial class ItemSpawner
             }
         }
 
-        // If nobody voted, rotate to the next map (not the same map!)
+        // If nobody voted via listener/prop, respect CS2's native Slot1 if valid; otherwise rotate to next map!
         if (bestIdx < 0)
         {
-            int curIdx = mapVotePool.FindIndex(m => string.Equals(m.MapName, Server.MapName, StringComparison.OrdinalIgnoreCase));
-            bestIdx = curIdx >= 0 ? (curIdx + 1) % mapVotePool.Count : 0;
+            if (nativeSlotFallback >= 0 && nativeSlotFallback < mapVotePool.Count)
+            {
+                bestIdx = nativeSlotFallback;
+            }
+            else
+            {
+                int curIdx = mapVotePool.FindIndex(m => string.Equals(m.MapName, Server.MapName, StringComparison.OrdinalIgnoreCase));
+                bestIdx = curIdx >= 0 ? (curIdx + 1) % mapVotePool.Count : 0;
+            }
         }
 
         RaidMapOption winner = mapVotePool[bestIdx];

@@ -320,7 +320,7 @@ public sealed partial class ItemSpawner
 
     private bool IsPointInsideBrokenBridgeGap(float x, float y, float z)
     {
-        if (!bridgeIsBroken || IsZeroDamMap()) return false;
+        if (!bridgeIsBroken || ActiveDynamicEventData() != bridgeData) return false;
         // Collapsed road deck gap over the south water channel
         return x >= -1150f && x <= 250f && y >= -9750f && y <= -8150f && z >= 150f;
     }
@@ -333,6 +333,8 @@ public sealed partial class ItemSpawner
                 ? "\u0010• Zero Dam Event:\u0001 \u0002BREACHED (WithEvent)\u0001 — Dam wall breach active!"
                 : "\u0010• Zero Dam Event:\u0001 \u0004INTACT (WithoutEvent)\u0001 — Standard Dam intact!";
         }
+        if (ActiveDynamicEventData() != bridgeData)
+            return "";
         return bridgeIsBroken
             ? "\u0010• South Bridge:\u0001 \u0002COLLAPSED (Broken)\u0001 — Rocket ruins & west zipline active!"
             : "\u0010• South Bridge:\u0001 \u0004INTACT\u0001 — Full road crossing & bridge zipline active!";

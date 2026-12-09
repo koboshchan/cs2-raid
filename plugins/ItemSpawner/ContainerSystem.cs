@@ -815,17 +815,51 @@ public sealed partial class ItemSpawner
         }
     }
 
+    private static (float HalfRadius, float CenterZ) GetContainerBoundsMetrics(WorldContainerInstance c)
+    {
+        if (c.IsCorpse) return (28f, 14f);
+        float halfR = 28f;
+        float centerZ = 26f;
+        try
+        {
+            if (c.Prop != null && c.Prop.IsValid && c.Prop.Collision != null)
+            {
+                Vector mins = c.Prop.Collision.Mins;
+                Vector maxs = c.Prop.Collision.Maxs;
+                float sx = MathF.Abs(maxs.X - mins.X);
+                float sy = MathF.Abs(maxs.Y - mins.Y);
+                float sz = MathF.Abs(maxs.Z - mins.Z);
+                if (sx > 1f || sy > 1f)
+                    halfR = Math.Clamp(MathF.Max(sx, sy) * 0.55f, 28f, 82f);
+                if (sz > 1f)
+                    centerZ = Math.Clamp(mins.Z + sz * 0.5f, 20f, 46f);
+            }
+        }
+        catch { }
+
+        // Extra fallback for large container archetypes in case VPhysics bounds are centered tightly
+        string id = c.Def.Id;
+        if (id is "aviation_crate" or "dumpster" or "server_rack" or "large_weapon_crate" or "metal_crate" or "wilderness_crate" or "tool_cabinet" or "tool_cabinet_b" or "personal_locker" or "drawer_cabinet")
+        {
+            halfR = MathF.Max(halfR, 64f);
+            centerZ = MathF.Max(centerZ, 36f);
+        }
+        return (halfR, centerZ);
+    }
+
     private static bool HasContainerLineOfSight(CCSPlayerPawn pawn, Vector eyePos, WorldContainerInstance c)
     {
-        // Test 2 heights on the container (upper/center & mid-low) so small table lips don't false-block while solid walls always block!
-        float[] zOffsets = c.IsCorpse ? new[] { 16f, 6f } : new[] { 28f, 12f };
+        var (halfR, centerZ) = GetContainerBoundsMetrics(c);
+        float selfMargin = halfR + 14f;
+        // Test 3 heights (top-ish, center, low) so big crates (aviation_crate/dumpster/server_rack) and table lips never false-block while walls still block!
+        float[] zOffsets = c.IsCorpse ? new[] { 16f, 6f } : new[] { centerZ + 14f, centerZ, MathF.Max(12f, centerZ - 14f) };
         for (int i = 0; i < zOffsets.Length; i++)
         {
             float dx = c.Pos.X - eyePos.X;
             float dy = c.Pos.Y - eyePos.Y;
             float dz = (c.Pos.Z + zOffsets[i]) - eyePos.Z;
             float dist = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
-            if (dist < 16f) return true;
+            if (dist <= selfMargin) return true;
             float horiz = MathF.Sqrt(dx * dx + dy * dy);
             float pitch = (float)(-Math.Atan2(dz, horiz) * 180.0 / Math.PI);
             float yaw = (float)(Math.Atan2(dy, dx) * 180.0 / Math.PI);
@@ -834,8 +868,8 @@ public sealed partial class ItemSpawner
                 var tr = Trace.TraceShape(eyePos, new QAngle(pitch, yaw, 0f), pawn);
                 if (!tr.DidHit()) return true;
                 float hitDist = tr.Fraction * 8192f;
-                // Allow hitting the container prop itself (within 28 units of target center)
-                if (hitDist >= dist - 28f) return true;
+                // Allow hitting the container's own front collision surface (scales with container width/depth!)
+                if (hitDist >= dist - selfMargin) return true;
             }
             catch
             {
@@ -865,17 +899,18 @@ public sealed partial class ItemSpawner
         foreach (var c in worldContainers)
         {
             if (c.Prop == null || !c.Prop.IsValid || c.Prop.EntityHandle.Raw != c.PropRaw) continue;
+            var (halfR, centerZ) = GetContainerBoundsMetrics(c);
             float cx = c.Pos.X;
             float cy = c.Pos.Y;
-            float cz = c.Pos.Z + (c.IsCorpse ? 14f : 26f);
+            float cz = c.Pos.Z + centerZ;
             float dx = cx - eyePos.X;
             float dy = cy - eyePos.Y;
             float dz = cz - eyePos.Z;
             float dist = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
-            float maxDist = c.IsCorpse ? 150f : 135f;
+            float maxDist = c.IsCorpse ? 150f : (135f + MathF.Max(0f, halfR - 28f));
             if (dist > maxDist || dist < 1f) continue;
             float dot = (dx * fx + dy * fy + dz * fz) / dist;
-            float minDot = c.IsCorpse ? (dist <= 75f ? 0.35f : 0.58f) : 0.70f;
+            float minDot = c.IsCorpse ? (dist <= 75f ? 0.35f : 0.58f) : (halfR >= 50f ? 0.58f : 0.70f);
             if (dot < minDot) continue;
             float score = dist * (1.25f - dot) * (c.IsCorpse ? 0.85f : 1.0f);
             if (score < bestScore)
