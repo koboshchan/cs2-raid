@@ -227,7 +227,7 @@ public sealed partial class ItemSpawner
         AddCommand("css_raidreset", "Reset raid cleanly back to Spectator Lobby", CmdRaidReset);
         AddCommand("css_raidloop", "Toggle auto raid loop: !raidloop on|off", CmdToggleRaidLoop);
         AddCommand("css_armor", "Equip Delta Force armor tier (4, 5, 6, or 0): !armor <4|5|6|0>", CmdGiveArmor);
-        AddCommand("css_exposure", "Adjust Spaceport HDR exposure live: !exposure <min> <max> (default 0.52 0.80)", CmdSetExposure);
+        AddCommand("css_exposure", "Adjust Spaceport HDR exposure live: !exposure <min> <max> (default 0.85 2.25)", CmdSetExposure);
 
         AddTimer(1.0f, OnRaidLoopOneSecondTick, TimerFlags.REPEAT);
     }
@@ -361,8 +361,8 @@ public sealed partial class ItemSpawner
             "sv_infinite_ammo 2;");
     }
 
-    private float spaceportMinExposure = 0.62f;
-    private float spaceportMaxExposure = 0.62f;
+    private float spaceportMinExposure = 0.85f;
+    private float spaceportMaxExposure = 2.25f;
     private CPostProcessingVolume? spaceportExposureVol;
     private CTonemapController2? spaceportTonemapCtrl;
 
@@ -384,12 +384,19 @@ public sealed partial class ItemSpawner
         catch { }
     }
 
-    private void ApplySpaceportExposure(float minExp, float maxExp)
+    private void ApplySpaceportExposure(float minExp, float maxExp, bool forceOverride = false)
     {
-        spaceportMinExposure = Math.Clamp(minExp, 0.15f, 3.0f);
-        spaceportMaxExposure = Math.Clamp(Math.Max(maxExp, spaceportMinExposure), 0.15f, 4.0f);
-        float minLog = MathF.Log2(spaceportMinExposure);
-        float maxLog = MathF.Log2(spaceportMaxExposure);
+        float effectiveMin = forceOverride
+            ? Math.Clamp(minExp, 0.15f, 3.0f)
+            : Math.Clamp(Math.Max(minExp, 0.85f), 0.85f, 3.0f);
+        float effectiveMax = forceOverride
+            ? Math.Clamp(Math.Max(maxExp, effectiveMin), 0.15f, 4.0f)
+            : Math.Clamp(Math.Max(maxExp, 2.25f), effectiveMin, 4.0f);
+        if (forceOverride)
+        {
+            spaceportMinExposure = effectiveMin;
+            spaceportMaxExposure = effectiveMax;
+        }
         try
         {
             // 1. Master CPostProcessingVolume with real filmic .vpost + linear AND log2 exposure limits
@@ -399,6 +406,16 @@ public sealed partial class ItemSpawner
                 vol = Utilities.FindAllEntitiesByDesignerName<CPostProcessingVolume>("post_processing_volume")
                     .FirstOrDefault(v => v != null && v.IsValid && v.Master);
             }
+            if (!forceOverride && vol != null && vol.IsValid && vol.MaxExposure >= 2.0f)
+            {
+                float mapMin = vol.MinExposure > 0f ? vol.MinExposure : effectiveMin;
+                effectiveMin = Math.Clamp(Math.Max(mapMin, effectiveMin), 0.85f, 3.0f);
+                effectiveMax = Math.Clamp(Math.Max(vol.MaxExposure, effectiveMax), effectiveMin, 4.0f);
+            }
+            float minLog = MathF.Log2(effectiveMin);
+            float maxLog = MathF.Log2(effectiveMax);
+            float speedUp = 1.5f;
+            float speedDown = 1.0f;
             if (vol == null || !vol.IsValid)
             {
                 vol = Utilities.CreateEntityByName<CPostProcessingVolume>("post_processing_volume");
@@ -409,27 +426,32 @@ public sealed partial class ItemSpawner
                     kv.SetString("postprocessing", "lighting/postprocessing/basepostprocess_filmic.vpost");
                     kv.SetBool("master", true);
                     kv.SetBool("enableexposure", true);
-                    kv.SetFloat("minexposure", spaceportMinExposure);
-                    kv.SetFloat("maxexposure", spaceportMaxExposure);
-                    kv.SetFloat("exposurespeedup", 1.0f);
-                    kv.SetFloat("exposurespeeddown", 1.0f);
+                    kv.SetFloat("minexposure", effectiveMin);
+                    kv.SetFloat("maxexposure", effectiveMax);
+                    kv.SetFloat("exposurespeedup", speedUp);
+                    kv.SetFloat("exposurespeeddown", speedDown);
                     kv.SetFloat("fadetime", 0.5f);
                     kv.SetInt("spawnflags", 4097);
                     kv.SetBool("startdisabled", false);
                     vol.DispatchSpawn(kv);
                 }
             }
+            else
+            {
+                if (vol.ExposureFadeSpeedUp > 0f) speedUp = vol.ExposureFadeSpeedUp;
+                if (vol.ExposureFadeSpeedDown > 0f) speedDown = vol.ExposureFadeSpeedDown;
+            }
             if (vol != null && vol.IsValid)
             {
                 spaceportExposureVol = vol;
                 vol.Master = true;
                 vol.ExposureControl = true;
-                vol.MinExposure = spaceportMinExposure;
-                vol.MaxExposure = spaceportMaxExposure;
+                vol.MinExposure = effectiveMin;
+                vol.MaxExposure = effectiveMax;
                 vol.MinLogExposure = minLog;
                 vol.MaxLogExposure = maxLog;
-                vol.ExposureFadeSpeedUp = 1.0f;
-                vol.ExposureFadeSpeedDown = 1.0f;
+                vol.ExposureFadeSpeedUp = speedUp;
+                vol.ExposureFadeSpeedDown = speedDown;
                 vol.FadeDuration = 0.5f;
                 Utilities.SetStateChanged(vol, "CPostProcessingVolume", "m_bMaster");
                 Utilities.SetStateChanged(vol, "CPostProcessingVolume", "m_bExposureControl");
@@ -457,8 +479,8 @@ public sealed partial class ItemSpawner
                     CEntityKeyValues tkv = new();
                     tkv.SetString("targetname", "df_master_tonemap");
                     tkv.SetBool("master", true);
-                    tkv.SetFloat("MinExposure", spaceportMinExposure);
-                    tkv.SetFloat("MaxExposure", spaceportMaxExposure);
+                    tkv.SetFloat("MinExposure", effectiveMin);
+                    tkv.SetFloat("MaxExposure", effectiveMax);
                     tkv.SetFloat("rate", 1.0f);
                     tm.DispatchSpawn(tkv);
                 }
@@ -466,18 +488,18 @@ public sealed partial class ItemSpawner
             if (tm != null && tm.IsValid)
             {
                 spaceportTonemapCtrl = tm;
-                tm.AutoExposureMin = spaceportMinExposure;
-                tm.AutoExposureMax = spaceportMaxExposure;
-                tm.ExposureAdaptationSpeedUp = 1.0f;
-                tm.ExposureAdaptationSpeedDown = 1.0f;
+                tm.AutoExposureMin = effectiveMin;
+                tm.AutoExposureMax = effectiveMax;
+                tm.ExposureAdaptationSpeedUp = speedUp;
+                tm.ExposureAdaptationSpeedDown = speedDown;
                 Utilities.SetStateChanged(tm, "CTonemapController2", "m_flAutoExposureMin");
                 Utilities.SetStateChanged(tm, "CTonemapController2", "m_flAutoExposureMax");
                 Utilities.SetStateChanged(tm, "CTonemapController2", "m_flExposureAdaptationSpeedUp");
                 Utilities.SetStateChanged(tm, "CTonemapController2", "m_flExposureAdaptationSpeedDown");
                 try
                 {
-                    tm.AcceptInput("SetMinExposure", value: spaceportMinExposure.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
-                    tm.AcceptInput("SetMaxExposure", value: spaceportMaxExposure.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+                    tm.AcceptInput("SetMinExposure", value: effectiveMin.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+                    tm.AcceptInput("SetMaxExposure", value: effectiveMax.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
                     tm.AcceptInput("Enable");
                 }
                 catch { }
@@ -487,7 +509,7 @@ public sealed partial class ItemSpawner
             {
                 BindSpaceportExposureToPlayer(p);
             }
-            Log($"EXPOSURE_SET ppv={vol?.Index} tm={tm?.Index} min={spaceportMinExposure:0.00} max={spaceportMaxExposure:0.00} log2={minLog:0.000}/{maxLog:0.000}");
+            Log($"EXPOSURE_SET ppv={vol?.Index} tm={tm?.Index} min={effectiveMin:0.00} max={effectiveMax:0.00} log2={minLog:0.000}/{maxLog:0.000}");
         }
         catch (Exception ex)
         {
@@ -510,7 +532,7 @@ public sealed partial class ItemSpawner
         float maxV = minV + 0.25f;
         if (info.ArgCount >= 3 && float.TryParse(info.GetArg(2), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float parsedMax))
             maxV = parsedMax;
-        ApplySpaceportExposure(minV, maxV);
+        ApplySpaceportExposure(minV, maxV, forceOverride: true);
         info.ReplyToCommand($"[Exposure] Updated master post_processing_volume -> min={spaceportMinExposure:0.00}, max={spaceportMaxExposure:0.00}");
     }
 
