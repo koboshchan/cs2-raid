@@ -227,7 +227,7 @@ public sealed partial class ItemSpawner
         AddCommand("css_raidreset", "Reset raid cleanly back to Spectator Lobby", CmdRaidReset);
         AddCommand("css_raidloop", "Toggle auto raid loop: !raidloop on|off", CmdToggleRaidLoop);
         AddCommand("css_armor", "Equip Delta Force armor tier (4, 5, 6, or 0): !armor <4|5|6|0>", CmdGiveArmor);
-        AddCommand("css_exposure", "Adjust Spaceport HDR exposure live: !exposure <min> <max> (default 0.85 2.25)", CmdSetExposure);
+        AddCommand("css_exposure", "Adjust map HDR exposure live: !exposure <min> <max> (default 0.85 2.25 Spaceport / 1.65 ZD+TP)", CmdSetExposure);
 
         AddTimer(1.0f, OnRaidLoopOneSecondTick, TimerFlags.REPEAT);
     }
@@ -292,7 +292,7 @@ public sealed partial class ItemSpawner
         {
             DiscoverMapMetadata();
             ApplySpaceportRaidCvars();
-            ApplySpaceportExposure(spaceportMinExposure, spaceportMaxExposure);
+            ApplySpaceportExposure();
             DisableIndoorWaterTriggers();
             RefreshTransmitSplitCache();
             try
@@ -361,10 +361,18 @@ public sealed partial class ItemSpawner
             "sv_infinite_ammo 2;");
     }
 
-    private float spaceportMinExposure = 0.85f;
-    private float spaceportMaxExposure = 2.25f;
     private CPostProcessingVolume? spaceportExposureVol;
     private CTonemapController2? spaceportTonemapCtrl;
+
+    private static bool IsLowExposureMap(string? mapName)
+    {
+        string map = (mapName ?? "").Trim();
+        return map.StartsWith("kobosh_dfcs_zerodam", StringComparison.OrdinalIgnoreCase)
+            || map.StartsWith("kobosh_dfcs_tideprison", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static (float Min, float Max) GetDefaultExposureForMap(string? mapName) =>
+        IsLowExposureMap(mapName) ? (0.85f, 1.65f) : (0.85f, 2.25f);
 
     private void BindSpaceportExposureToPlayer(CCSPlayerController player)
     {
@@ -384,19 +392,20 @@ public sealed partial class ItemSpawner
         catch { }
     }
 
-    private void ApplySpaceportExposure(float minExp, float maxExp, bool forceOverride = false)
+    private void ApplySpaceportExposure(float? minExp = null, float? maxExp = null, bool forceOverride = false)
     {
+        string activeMap = Server.MapName ?? "";
+        (float defaultMin, float defaultMax) = GetDefaultExposureForMap(activeMap);
+        bool lowExposureMap = IsLowExposureMap(activeMap);
+
         float effectiveMin = forceOverride
-            ? Math.Clamp(minExp, 0.15f, 3.0f)
-            : Math.Clamp(Math.Max(minExp, 0.85f), 0.85f, 3.0f);
+            ? Math.Clamp(minExp ?? defaultMin, 0.15f, 3.0f)
+            : Math.Clamp(Math.Max(minExp ?? defaultMin, defaultMin), 0.85f, 3.0f);
         float effectiveMax = forceOverride
-            ? Math.Clamp(Math.Max(maxExp, effectiveMin), 0.15f, 4.0f)
-            : Math.Clamp(Math.Max(maxExp, 2.25f), effectiveMin, 4.0f);
-        if (forceOverride)
-        {
-            spaceportMinExposure = effectiveMin;
-            spaceportMaxExposure = effectiveMax;
-        }
+            ? Math.Clamp(Math.Max(maxExp ?? defaultMax, effectiveMin), 0.15f, 4.0f)
+            : lowExposureMap
+                ? Math.Clamp(Math.Min(maxExp ?? defaultMax, defaultMax), effectiveMin, defaultMax)
+                : Math.Clamp(Math.Max(maxExp ?? defaultMax, defaultMax), effectiveMin, 4.0f);
         try
         {
             // 1. Master CPostProcessingVolume with real filmic .vpost + linear AND log2 exposure limits
@@ -406,7 +415,7 @@ public sealed partial class ItemSpawner
                 vol = Utilities.FindAllEntitiesByDesignerName<CPostProcessingVolume>("post_processing_volume")
                     .FirstOrDefault(v => v != null && v.IsValid && v.Master);
             }
-            if (!forceOverride && vol != null && vol.IsValid && vol.MaxExposure >= 2.0f)
+            if (!forceOverride && !lowExposureMap && vol != null && vol.IsValid && vol.MaxExposure >= 2.0f)
             {
                 float mapMin = vol.MinExposure > 0f ? vol.MinExposure : effectiveMin;
                 effectiveMin = Math.Clamp(Math.Max(mapMin, effectiveMin), 0.85f, 3.0f);
@@ -509,7 +518,7 @@ public sealed partial class ItemSpawner
             {
                 BindSpaceportExposureToPlayer(p);
             }
-            Log($"EXPOSURE_SET ppv={vol?.Index} tm={tm?.Index} min={effectiveMin:0.00} max={effectiveMax:0.00} log2={minLog:0.000}/{maxLog:0.000}");
+            Log($"EXPOSURE_SET map={activeMap} ppv={vol?.Index} tm={tm?.Index} min={effectiveMin:0.00} max={effectiveMax:0.00} log2={minLog:0.000}/{maxLog:0.000}");
         }
         catch (Exception ex)
         {
@@ -519,9 +528,16 @@ public sealed partial class ItemSpawner
 
     private void CmdSetExposure(CCSPlayerController? caller, CommandInfo info)
     {
+        (float defMin, float defMax) = GetDefaultExposureForMap(Server.MapName);
+        float curMin = (spaceportExposureVol != null && spaceportExposureVol.IsValid && spaceportExposureVol.MinExposure > 0f)
+            ? spaceportExposureVol.MinExposure
+            : defMin;
+        float curMax = (spaceportExposureVol != null && spaceportExposureVol.IsValid && spaceportExposureVol.MaxExposure > 0f)
+            ? spaceportExposureVol.MaxExposure
+            : defMax;
         if (info.ArgCount < 2)
         {
-            info.ReplyToCommand($"[Exposure] Current: min={spaceportMinExposure:0.00} max={spaceportMaxExposure:0.00} (usage: css_exposure <min> [max])");
+            info.ReplyToCommand($"[Exposure] Current ({Server.MapName}): min={curMin:0.00} max={curMax:0.00} (default {defMin:0.00}..{defMax:0.00}; usage: css_exposure <min> [max])");
             return;
         }
         if (!float.TryParse(info.GetArg(1), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float minV))
@@ -533,7 +549,9 @@ public sealed partial class ItemSpawner
         if (info.ArgCount >= 3 && float.TryParse(info.GetArg(2), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float parsedMax))
             maxV = parsedMax;
         ApplySpaceportExposure(minV, maxV, forceOverride: true);
-        info.ReplyToCommand($"[Exposure] Updated master post_processing_volume -> min={spaceportMinExposure:0.00}, max={spaceportMaxExposure:0.00}");
+        float appliedMin = (spaceportExposureVol != null && spaceportExposureVol.IsValid) ? spaceportExposureVol.MinExposure : Math.Clamp(minV, 0.15f, 3.0f);
+        float appliedMax = (spaceportExposureVol != null && spaceportExposureVol.IsValid) ? spaceportExposureVol.MaxExposure : Math.Clamp(Math.Max(maxV, appliedMin), 0.15f, 4.0f);
+        info.ReplyToCommand($"[Exposure] Updated master post_processing_volume -> min={appliedMin:0.00}, max={appliedMax:0.00}");
     }
 
     private static void ApplySpaceportRaidCvars()
@@ -779,7 +797,7 @@ public sealed partial class ItemSpawner
         ApplySpaceportRaidCvars();
         spaceportExposureVol = null;
         spaceportTonemapCtrl = null;
-        ApplySpaceportExposure(spaceportMinExposure, spaceportMaxExposure);
+        ApplySpaceportExposure();
         DisableIndoorWaterTriggers();
         RefreshTransmitSplitCache();
 
@@ -1790,7 +1808,7 @@ public sealed partial class ItemSpawner
         ApplySpaceportRaidCvars();
         spaceportExposureVol = null;
         spaceportTonemapCtrl = null;
-        ApplySpaceportExposure(spaceportMinExposure, spaceportMaxExposure);
+        ApplySpaceportExposure();
         DisableIndoorWaterTriggers();
         RefreshTransmitSplitCache();
 
