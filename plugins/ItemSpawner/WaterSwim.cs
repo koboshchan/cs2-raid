@@ -35,8 +35,9 @@ public sealed partial class ItemSpawner
     private const float SwimUpSpeed = 195f;
     private const float SwimDiveSpeed = 170f;
     private const float SurfaceVaultZ = 315f;
+    private const float LedgeMantleZ = 425f;
     private const float SwimDepthThreshold = 28f; // feet depth below surface to transition from wading to swimming
-    private const float FloatEyeClearance = 38f;  // chest/neck depth while treading water at surface
+    private const float FloatEyeClearance = 30f;  // comfortable surface treading height so docks are easy to see & clear
     private const float PlayerEyeOffsetZ = 56f;   // eye height above feet for underwater overlay trigger
 
     private readonly List<WaterZoneAabb> waterZones = new();
@@ -459,12 +460,13 @@ public sealed partial class ItemSpawner
                 targetVz = MathF.Min(targetVz, -SwimDiveSpeed);
 
             // Natural surface buoyancy & ledge-vault hop when near water surface!
-            bool atSurface = depth <= FloatEyeClearance + 18f;
+            bool atSurface = depth <= FloatEyeClearance + 20f;
             if (atSurface)
             {
                 if (wantUp && (now - st.LastSurfaceVaultAt) >= 0.55f)
                 {
-                    // Gentle, crisp Space-bar hop onto docks/ledges (with normal gravity restored so it never launches too high!)
+                    // Open-water Space hop stays gentle (315 u/s); pushing W + Space against a dock/platform
+                    // (blocked horizontal motion) triggers a crisp ledge-mantle boost (425 u/s) to clear the lip!
                     st.LastSurfaceVaultAt = now;
                     if (st.GravityOverridden)
                     {
@@ -472,13 +474,19 @@ public sealed partial class ItemSpawner
                         Utilities.SetStateChanged(pawn, "CBaseEntity", "m_flGravityScale");
                         st.GravityOverridden = false;
                     }
-                    float horizFwdX = cy * MathF.Max(0f, inFwd) * 125f;
-                    float horizFwdY = sy * MathF.Max(0f, inFwd) * 125f;
-                    Vector vaultVel = new(
-                        MathF.Abs(targetVx) > 20f ? targetVx * 1.05f + horizFwdX * 0.25f : (curVel.X + horizFwdX),
-                        MathF.Abs(targetVy) > 20f ? targetVy * 1.05f + horizFwdY * 0.25f : (curVel.Y + horizFwdY),
-                        SurfaceVaultZ);
-                    pawn.Teleport(new Vector(pos.X, pos.Y, pos.Z + 3f), null, vaultVel);
+                    float curHorizSpeed = MathF.Sqrt(curVel.X * curVel.X + curVel.Y * curVel.Y);
+                    bool isDockMantle = inFwd > 0f && curHorizSpeed < 120f;
+                    float vaultZ = isDockMantle ? LedgeMantleZ : SurfaceVaultZ;
+                    float fwdPush = isDockMantle ? 195f : 125f;
+                    float horizFwdX = cy * MathF.Max(0f, inFwd) * fwdPush;
+                    float horizFwdY = sy * MathF.Max(0f, inFwd) * fwdPush;
+                    Vector vaultVel = isDockMantle
+                        ? new Vector(horizFwdX, horizFwdY, vaultZ)
+                        : new Vector(
+                            MathF.Abs(targetVx) > 20f ? targetVx * 1.05f + horizFwdX * 0.25f : (curVel.X + horizFwdX),
+                            MathF.Abs(targetVy) > 20f ? targetVy * 1.05f + horizFwdY * 0.25f : (curVel.Y + horizFwdY),
+                            vaultZ);
+                    pawn.Teleport(new Vector(pos.X, pos.Y, pos.Z + (isDockMantle ? 6f : 3f)), null, vaultVel);
                     continue;
                 }
                 else if (!wantDown && targetVz >= -25f)
